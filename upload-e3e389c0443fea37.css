@@ -1,0 +1,197 @@
+/* セプティネント 画面（段階① 工程9。スマホ優先・390px 幅で作り、狭い端末でも横にはみ出さない）
+ * 色は承認された見本（proposals/screen-preview/Main.dc.html）から。外のフォントは読まない（端末の文字だけ）。 */
+:root {
+  --bg: #151115; --bg-deep: #0f0c0f; --stage: #0c090c; --surface: #1f191e; --surface2: #2c232a; --sheet: #1f191e;
+  --text: #f1e7da; --text-strong: #f6ede1; --muted: #a99b8c; --soft: #d8cbbb; --gold: #e2c79a;
+  --line: #2e252c; --line2: #2a2128; --border: #3a2f37; --dash: #4a3a45; --chev: #7c6d74; --tab-off: #8f8189;
+  --accent: #a3213b; --accent2: #c43a54; --accent3: #e7708a; --link: #e0b8bf; --pink: #f08a9e; --pill: #3a1c27; --pill-text: #f0c6cf;
+  --bar: #b0485e; --good: #9fd6a6; --bad: #f08a9e;
+  --serif: "Hiragino Mincho ProN", "Yu Mincho", "YuMincho", serif;
+  --sans: "Hiragino Sans", "Yu Gothic UI", "Meiryo", sans-serif;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; background: var(--bg-deep); }
+body { margin: 0; background: var(--bg-deep); color: var(--text); font-family: var(--sans); font-size: 16px; line-height: 1.6; }
+button, input, select, textarea { font: inherit; color: inherit; }
+[hidden] { display: none !important; }
+
+.root { position: relative; width: 100%; max-width: 480px; min-width: 320px; min-height: 100vh; min-height: 100dvh; margin: 0 auto;
+  background: var(--bg); overflow-x: hidden; }
+
+/* ---- 共通の部品（見本の .sec .grp .li .btn .in .pill） ---- */
+.mut { color: var(--muted); font-size: 13px; margin: 0; }
+.small { font-size: 12px; }
+.center { text-align: center; }
+.pad { padding-left: 16px; padding-right: 16px; }
+.top-gap { padding-top: 20px; }
+.stack { display: flex; flex-direction: column; gap: 10px; }
+.row2 { display: flex; gap: 10px; }
+.row2 > * { flex: 1; }
+.sec { font-size: 13px; color: var(--muted); margin: 18px 16px 6px; letter-spacing: .04em; }
+.grp { background: var(--surface); border-radius: 12px; margin: 0 12px; overflow: hidden; }
+.grp.gap { margin-top: 14px; }
+.li { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 50px; padding: 0 14px; background: none; border: none;
+  border-bottom: 1px solid var(--line); color: var(--text); font-size: 16px; text-align: left; box-sizing: border-box; }
+.li:last-child { border-bottom: none; }
+button.li { cursor: pointer; }
+button.li:active { background: var(--surface2); }
+button.li:disabled { opacity: .5; cursor: default; }
+.li.tall { min-height: 62px; padding-top: 8px; padding-bottom: 8px; }
+.li.wrap { flex-wrap: wrap; row-gap: 2px; }
+.li.col { flex-direction: column; align-items: flex-start; justify-content: center; gap: 2px; }
+.li.danger { color: var(--pink); }
+.li.selected { box-shadow: inset 3px 0 0 var(--accent3); }
+.li-main { display: flex; flex-direction: column; min-width: 0; }
+.li-main .mut { font-size: 13px; }
+.full { flex-basis: 100%; }
+.v { margin-left: auto; color: var(--muted); font-size: 15px; white-space: nowrap; }
+.v.good { color: var(--good); }
+.v.bad { color: var(--bad); }
+.chev { color: var(--chev); }
+.mark { width: 18px; color: var(--accent3); flex: none; text-align: center; }
+.when { color: var(--gold); font-size: 13px; }
+.btn { min-height: 46px; border-radius: 12px; border: none; background: var(--surface2); color: var(--text); font-size: 16px; font-weight: 500;
+  padding: 0 16px; cursor: pointer; width: 100%; }
+.btn.pri { background: var(--accent); color: #fff; font-weight: 700; }
+.btn.link { background: none; color: var(--link); }
+.btn.danger { color: var(--pill-text); }
+.btn.mini { width: auto; min-height: 36px; border-radius: 99px; font-size: 14px; margin-left: auto; padding: 0 14px; flex: none; }
+.btn:disabled { opacity: .5; cursor: default; }
+.btns { display: flex; gap: 6px; margin-left: auto; flex: none; }
+.btns .btn.mini { margin-left: 0; }
+.in { min-height: 48px; border-radius: 12px; border: 1px solid var(--border); background: var(--surface); color: var(--text); font-size: 16px;
+  padding: 0 14px; width: 100%; }
+select.in { appearance: auto; }
+.pill { font-size: 12px; padding: 3px 9px; border-radius: 99px; background: var(--pill); color: var(--pill-text); white-space: nowrap; }
+.pill.plain { background: var(--surface2); color: var(--soft); }
+.pill.strong { background: var(--accent); color: #fff; }
+.ttl { font-family: var(--serif); font-weight: 800; font-size: 30px; margin: 6px 16px 2px; color: var(--text-strong); line-height: 1.3; }
+.brand { font-family: var(--serif); font-weight: 800; font-size: 36px; margin: 14px 0 0; letter-spacing: .08em; }
+.msg { min-height: 1.4em; margin: 12px 0 0; font-size: 14px; }
+.msg.error { color: var(--bad); }
+.msg.ok { color: var(--good); }
+.note { margin: 12px 16px; color: var(--muted); font-size: 13px; }
+.later { margin: 12px; padding: 14px; border: 1px dashed var(--dash); border-radius: 12px; color: var(--muted); font-size: 14px; }
+.later .pill { margin-right: 8px; }
+.check { width: 22px; height: 22px; margin-left: auto; accent-color: var(--accent2); flex: none; }
+input[type=range] { width: 100%; accent-color: var(--accent2); }
+.meter { height: 6px; background: var(--surface2); border-radius: 3px; margin-top: 8px; overflow: hidden; }
+.meter > span { display: block; height: 100%; background: var(--accent); border-radius: 3px; }
+
+/* お知らせ（上に出る） */
+.notice { position: fixed; z-index: 40; left: 50%; top: calc(10px + env(safe-area-inset-top)); transform: translateX(-50%);
+  width: calc(100% - 24px); max-width: 456px; margin: 0; padding: 10px 14px; border-radius: 12px; background: var(--pill); color: var(--pill-text);
+  font-size: 14px; box-shadow: 0 6px 20px rgba(0,0,0,.45); }
+.notice.error { background: #4a1a24; color: #ffd5dc; }
+.notice.ok { background: #1e2e22; color: #cdebd2; }
+
+/* ---- 全画面の流れ ---- */
+.flow { min-height: 100vh; min-height: 100dvh; padding: calc(24px + env(safe-area-inset-top)) 0 calc(32px + env(safe-area-inset-bottom)); }
+.center-flow { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; text-align: center; }
+.hero { text-align: center; padding: 40px 24px 24px; display: flex; flex-direction: column; gap: 8px; }
+.hero-art { height: 110px; border: 1px dashed var(--dash); border-radius: 16px; display: flex; align-items: center; justify-content: center;
+  color: var(--muted); font-size: 13px; }
+.death-head { text-align: center; padding: 24px 24px 8px; }
+.death-head .ttl2 { font-family: var(--serif); font-weight: 800; font-size: 26px; margin: 8px 0; line-height: 1.35; }
+.flow-back { display: flex; padding: 0 12px; }
+.flow-back .btn { width: auto; min-height: 44px; background: none; color: var(--link); padding: 0 6px; }
+
+/* ---- アプリの画面 ---- */
+.app { position: relative; height: 100vh; height: 100dvh; display: flex; flex-direction: column; overflow: hidden; }
+.stage { flex: 0 0 40%; position: relative; background: var(--stage); border-bottom: 1px solid var(--line2); display: flex; align-items: center;
+  justify-content: center; padding-top: env(safe-area-inset-top); }
+.stage-frame { position: absolute; inset: 12px; top: calc(12px + env(safe-area-inset-top)); border: 1px dashed var(--dash); border-radius: 14px; }
+.stage-center { text-align: center; display: flex; flex-direction: column; gap: 6px; padding: 0 24px; }
+.stage-label { font-family: var(--serif); font-weight: 800; font-size: 20px; color: var(--soft); }
+.stage-when { position: absolute; left: 24px; bottom: 22px; font-size: 13px; color: var(--soft); }
+.chat-btn { position: absolute; top: calc(20px + env(safe-area-inset-top)); right: 20px; width: 48px; height: 48px; border-radius: 24px;
+  border: 1px solid #6b3a48; background: rgba(21,17,21,.85); color: var(--pill-text); display: flex; align-items: center; justify-content: center; cursor: pointer; }
+.topbar { display: flex; align-items: center; gap: 6px; min-height: 52px; padding: 0 8px; background: var(--bg); border-bottom: 1px solid var(--line2); flex: none; }
+.back { min-height: 44px; min-width: 64px; max-width: 40%; background: none; border: none; color: var(--link); font-size: 16px; text-align: left;
+  cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bar-title { flex: 1; font-weight: 700; padding-left: 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bar-title.center { text-align: center; padding-left: 0; }
+.bar-stats { display: flex; gap: 10px; font-size: 13px; color: var(--soft); padding-right: 6px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.scroll { flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch; padding-bottom: 24px; }
+.tabs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); background: var(--bg-deep); border-top: 1px solid var(--line2);
+  padding-bottom: max(14px, env(safe-area-inset-bottom)); flex: none; }
+.tab { min-height: 56px; background: none; border: none; font-size: 11px; cursor: pointer; display: flex; flex-direction: column; align-items: center;
+  justify-content: center; gap: 3px; color: var(--tab-off); }
+.tab.on { color: var(--pink); }
+
+/* ホームの頭 */
+.who { display: flex; gap: 14px; align-items: center; padding: 18px 16px 6px; }
+.avatar { width: 64px; height: 64px; border-radius: 50%; border: 1px dashed var(--dash); display: flex; align-items: center; justify-content: center;
+  font-size: 11px; color: var(--muted); flex: none; }
+.who-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.who-name { font-family: var(--serif); font-weight: 800; font-size: 24px; line-height: 1.3; }
+.pills { display: flex; gap: 6px; margin-top: 4px; flex-wrap: wrap; }
+
+/* 能力と技能 */
+.radar-wrap { display: flex; justify-content: center; padding: 8px 0 0; }
+.radar { width: 100%; max-width: 320px; height: auto; }
+.radar text { font-family: var(--sans); }
+.ab-name { width: 44px; flex: none; }
+.ab-bar { flex: 1; height: 6px; background: var(--surface2); border-radius: 3px; overflow: hidden; }
+.ab-bar > span { display: block; height: 100%; background: var(--bar); }
+.ab-stage { width: 60px; font-size: 13px; color: var(--gold); text-align: right; flex: none; }
+.ab-val { width: 32px; text-align: right; flex: none; font-variant-numeric: tabular-nums; }
+
+/* 塔 */
+.tower-head { text-align: center; padding: 22px 16px 6px; }
+.tower-floor { font-family: var(--serif); font-weight: 800; font-size: 44px; margin: 2px 0; }
+.tower-head strong { color: var(--pink); }
+
+/* 下から出る選択 */
+.sheet { position: fixed; inset: 0; z-index: 38; display: flex; flex-direction: column; justify-content: flex-end; background: rgba(0,0,0,.55); }
+.sheet-backdrop { flex: 1; background: none; border: none; cursor: pointer; }
+.sheet-panel { width: 100%; max-width: 480px; margin: 0 auto; background: var(--sheet); border-radius: 18px 18px 0 0;
+  padding: 10px 16px calc(28px + env(safe-area-inset-bottom)); display: flex; flex-direction: column; gap: 10px; max-height: 85vh; overflow-y: auto; }
+.grip { width: 40px; height: 5px; border-radius: 3px; background: var(--dash); align-self: center; }
+.sheet-title { font-family: var(--serif); font-weight: 800; font-size: 22px; margin: 6px 0 0; }
+.sheet-text { font-size: 15px; }
+
+/* チャット（サーバー・大陸・フレンド。下から出る選択はチャットより上） */
+.chat { position: fixed; inset: 0; z-index: 35; display: flex; flex-direction: column; background: var(--bg); width: 100%; max-width: 480px; margin: 0 auto;
+  padding-top: env(safe-area-inset-top); }
+.chat-head { display: flex; align-items: center; min-height: 56px; padding: 0 8px; border-bottom: 1px solid var(--line2); }
+.chat-title { flex: 1; font-family: var(--serif); font-weight: 800; font-size: 20px; padding-left: 8px; }
+.chat-close { width: 44px; height: 44px; background: none; border: none; color: var(--text); font-size: 26px; cursor: pointer; }
+.chat-rooms { display: flex; gap: 6px; padding: 10px 12px; overflow-x: auto; border-bottom: 1px solid var(--line2); }
+.room { flex-shrink: 0; min-height: 36px; padding: 0 14px; border-radius: 18px; border: 1px solid var(--border); font-size: 14px; cursor: pointer;
+  background: var(--surface); color: var(--soft); }
+.room.on { background: var(--accent); color: #fff; border-color: var(--accent); }
+.chat-badge { position: absolute; top: -4px; right: -4px; min-width: 20px; height: 20px; padding: 0 5px; border-radius: 10px; background: var(--pink);
+  color: #fff; font-size: 11px; font-weight: 700; line-height: 20px; text-align: center; font-variant-numeric: tabular-nums; }
+.chat-back { min-height: 44px; padding: 0 8px; background: none; border: none; color: var(--link); font-size: 15px; cursor: pointer; white-space: nowrap; }
+.room.off { opacity: .6; }
+.room .dot { color: var(--pink); font-size: 10px; margin-left: 4px; vertical-align: middle; }
+.chat-rt { margin: 0; padding: 6px 16px; font-size: 12px; color: var(--soft); background: var(--surface); border-bottom: 1px solid var(--line2); }
+.chat-body { flex: 1; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; display: block; padding: 10px 12px 14px; text-align: left; }
+.chat-body.center-body { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 24px; text-align: center; }
+.chat-body.list-body { padding: 4px 0 18px; }
+.chat-body .big { font-family: var(--serif); font-weight: 800; font-size: 22px; margin: 4px 0 0; }
+.chat-wait { padding: 24px 12px; }
+.chat-keep { margin: 14px 0 0; }
+.chat-older { display: block; width: auto; margin: 0 auto 8px; min-height: 36px; font-size: 14px; }
+.msg-row { max-width: 86%; margin: 8px 0; padding: 8px 12px; border-radius: 14px 14px 14px 4px; background: var(--surface); }
+.msg-row.mine { margin-left: auto; border-radius: 14px 14px 4px 14px; background: var(--surface2); }
+.msg-head { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--soft); }
+.msg-who { font-weight: 700; color: var(--text); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.msg-time { flex: none; }
+.msg-more { margin-left: auto; min-width: 36px; min-height: 28px; background: none; border: none; color: var(--soft); font-size: 16px; cursor: pointer; }
+.msg-text { margin: 2px 0 0; font-size: 15px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; }
+.chat-form { display: flex; align-items: center; gap: 8px; padding: 10px 12px calc(10px + env(safe-area-inset-bottom)); border-top: 1px solid var(--line2);
+  background: var(--bg-deep); flex: none; }
+.chat-form .in { flex: 1; min-width: 0; margin: 0; }
+.chat-form .btn.mini { margin-left: 0; }
+.chat-count { flex: none; font-size: 12px; color: var(--soft); font-variant-numeric: tabular-nums; }
+.chat-count.over { color: var(--bad); font-weight: 700; }
+.row-form { display: flex; align-items: center; gap: 8px; margin: 6px 0 4px; }
+.row-form .in { flex: 1; min-width: 0; margin: 0; }
+.row-form .btn.mini { margin-left: 0; }
+
+@media (min-width: 481px) {
+  .root { border-left: 1px solid var(--line2); border-right: 1px solid var(--line2); }
+}
