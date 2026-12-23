@@ -706,6 +706,7 @@
     if (c.npcs && c.npcs.length) x.npcFirst = c.npcs[0].slot;
     if (cur && cur.page === 'npc' && c.npcs) { var n = c.npcs.filter(function (y) { return y.slot === cur.arg; })[0]; if (n) { x.npcSlot = n.slot; x.npcName = n.name; } }
     if (o && o.guild && o.guild.guildId) x.guildId = o.guild.guildId;
+    if (c.huntArea) x.huntArea = c.huntArea; // 12-24 飾りの絵：狩り場ごとの背景
     try {
       var fv = c.s3 && c.s3.fac && W.factionsView ? W.factionsView(c.s3.fac, o, Date.now()) : null;
       var m = fv && fv.factions ? fv.factions.filter(function (f) { return f.member; })[0] : null;
@@ -919,9 +920,9 @@
   /* ---- 世界地図：内海のまわりに7つの大陸。押すと札が出る ---- */
   function visWorldMap(box) {
     if (!V) return;
-    var c3 = state.c.s3 || {}, L = V.mapLayout(c3.wmap, state.open, c3.tw, E, Date.now());
+    var c3 = state.c.s3 || {}, L = V.mapLayout(c3.wmap, state.open, c3.tw, E, Date.now(), decoMapArtReady()); // 12-24 飾りの絵：絵の地図があれば大陸の場所を絵に合わせる
     if (!L.continents.length) return;
-    var wrap = el('div', 'vis-map');
+    var wrap = el('div', 'vis-map' + (L.art ? ' vis-map-art' : '')); // 12-24 飾りの絵
     var pic = el('div', 'vis-map-pic vis-art');
     pic.setAttribute('aria-hidden', 'true');
     wrap.appendChild(pic);
@@ -942,7 +943,7 @@
     defs.appendChild(f3);
     s.appendChild(defs);
     s.appendChild(svg('path', { d: L.sea.path, fill: '#2b4f58', opacity: 0.55, filter: 'url(#vis-wc)', class: 'vis-sea' }));
-    s.appendChild(svg('ellipse', { cx: L.sea.cx, cy: L.sea.cy, rx: 122, ry: 104, fill: 'none', stroke: '#c9b48e', 'stroke-width': 0.8, 'stroke-dasharray': '2 5', opacity: 0.45 }));
+    if (!L.art) s.appendChild(svg('ellipse', { cx: L.sea.cx, cy: L.sea.cy, rx: 122, ry: 104, fill: 'none', stroke: '#c9b48e', 'stroke-width': 0.8, 'stroke-dasharray': '2 5', opacity: 0.45 })); // 12-24 飾りの絵：絵の地図では輪の点線を引かない
     var seaT = svg('text', { x: L.sea.cx, y: L.sea.cy + 4, 'text-anchor': 'middle', class: 'vis-sea-t' });
     seaT.textContent = '内海';
     s.appendChild(seaT);
@@ -963,7 +964,7 @@
       if (c.hasEvent) { g.appendChild(svg('circle', { cx: mx, cy: c.y - 26, r: 4.5, class: 'vis-mark ' + (c.eventTone || 'plain') })); mx -= 12; }
       if (c.war || c.raid) { var wt = svg('text', { x: mx, y: c.y - 22, 'text-anchor': 'middle', class: 'vis-mark-t' }); wt.textContent = c.war ? '⚔' : '!'; g.appendChild(wt); }
       if (c.mine) {
-        var pin = svg('path', { d: 'M' + c.x + ' ' + (c.y - 18) + 'l-5 -9a6 6 0 1 1 10 0z', class: 'vis-pin' });
+        var pin = decoSvgSprite('ui:map_pin', c.x + 3, c.y - 14, 30, 'vis-pin-img') || svg('path', { d: 'M' + c.x + ' ' + (c.y - 18) + 'l-5 -9a6 6 0 1 1 10 0z', class: 'vis-pin' }); // 12-24 飾りの絵：封蝋のピン
         g.appendChild(pin);
       }
       var pick = function () { vis.mapSel = c.id; showCard(); };
@@ -977,6 +978,7 @@
     box.appendChild(wrap);
     box.appendChild(card);
     visArt(pic, ['map:world'], { fy: 0.5, ok: function () { wrap.classList.add('vis-has-pic'); } });
+    if (!L.art) visManifest(function (m) { if (V.artItem(m, 'map:world') && wrap.isConnected && onPage('worldMap')) renderScroll(); }); // 12-24 飾りの絵：絵の地図が使えるようになったら描き直す（1回）
     function showCard() {
       var sel = L.continents.filter(function (c) { return c.id === vis.mapSel; })[0] || L.continents.filter(function (c) { return c.mine; })[0] || L.continents[0];
       Object.keys(nodes).forEach(function (id) { nodes[id].classList.toggle('sel', id === sel.id); nodes[id].setAttribute('aria-pressed', id === sel.id ? 'true' : 'false'); });
@@ -991,12 +993,83 @@
       var acts = el('div', 'vis-map-card-a');
       v.actions.forEach(function (a) { acts.appendChild(miniBtn(a.label, function () { go(a.page); }, a.id === 'travel' || a.id === 'goal')); });
       card.appendChild(acts);
+      visThumb(card, ['ui:map_compass'], 'deco-compass', false, 0.5); // 12-24 飾りの絵：札の右上に方位の飾り
       if (!card.isConnected) return;
       card.classList.remove('vis-open'); void card.offsetWidth; card.classList.add('vis-open');
     }
     showCard();
   }
   /* ===== 12-24 見た目の強化 ここまで ===== */
+  /* ===== 12-24 飾りの絵（画面の飾り・枠・チャットの背景）ここから =====
+   * 最初の表示のあとで art/packs/ui.js（飾りの位置だけの小さな写し）と ui.webp を読み、:root に CSS の変数を入れて #root に deco を付ける。
+   * 枠（確認の窓・カード・手紙・年代記のページ）は少し遅らせて1枚ずつ読み、読めたものから deco-f-<名前> を付ける。
+   * 読めないときは何もしない（今までの見た目のまま）。どこに何を出すかは style.css の「12-24 飾りの絵」
+   */
+  var deco = { state: null, d: null };
+  function decoStart() {
+    if (!V || !V.decoVars || deco.state) return;
+    deco.state = 'loading';
+    var s = document.createElement('script');
+    s.src = 'art/packs/ui.js';
+    s.async = true;
+    s.onload = function () {
+      var d = V.decoVars(window.SeptinentUi);
+      if (!d) { deco.state = 'failed'; return; }
+      deco.d = d;
+      var img = new Image();
+      img.onload = function () {
+        var st = document.documentElement.style;
+        Object.keys(d.vars).forEach(function (k) { st.setProperty(k, d.vars[k]); });
+        var r = $('root'); if (r) r.classList.add('deco');
+        deco.state = 'ready';
+        setTimeout(decoFrames, 1200);
+      };
+      img.onerror = function () { deco.state = 'failed'; };
+      img.src = d.file;
+    };
+    s.onerror = function () { deco.state = 'failed'; };
+    document.head.appendChild(s);
+  }
+  function decoFrames() {
+    var d = deco.d;
+    if (!d) return;
+    Object.keys(d.frames).forEach(function (n) {
+      var f = d.frames[n], im = new Image();
+      im.onload = function () { document.documentElement.style.setProperty(f.v, f.url); var r = $('root'); if (r) r.classList.add(f.cls); };
+      im.src = f.file;
+    });
+  }
+  function decoAfterPaint() {
+    var go = function () { setTimeout(decoStart, 0); };
+    if (visRaf) visRaf(function () { visRaf(go); }); else go();
+  }
+  if (document.readyState === 'complete') decoAfterPaint(); else window.addEventListener('load', decoAfterPaint);
+  // チャットの窓：紙と羽ペンの背景（暗く敷く）
+  function decoChatBg() {
+    var ch = $('chat');
+    if (!V || !ch || ch.hidden) return;
+    var l = $('deco-chat-bg');
+    if (!l) {
+      l = el('div', 'deco-chat-bg vis-art');
+      l.id = 'deco-chat-bg';
+      l.setAttribute('aria-hidden', 'true');
+      ch.insertBefore(l, ch.firstChild);
+    }
+    if (!l.classList.contains('vis-ok')) visArt(l, ['bg:chat'], { fy: 0.5 });
+  }
+  var decoChatBtn = $('btn-chat');
+  if (decoChatBtn) decoChatBtn.addEventListener('click', function () { setTimeout(decoChatBg, 0); });
+  // 地図：自分のいる大陸に赤い封蝋のピン（絵の一部を SVG の中に切り出す）。絵がなければ null
+  function decoSvgSprite(key, cx, bottom, h, cls) {
+    var man = vis.man, a = man ? V.artItem(man, key) : null;
+    if (!a || !a.file) return null;
+    var it = a.item, w = Math.round(h * it.w / it.h * 10) / 10;
+    var s = svg('svg', { x: Math.round((cx - w / 2) * 10) / 10, y: bottom - h, width: w, height: h, viewBox: it.x + ' ' + it.y + ' ' + it.w + ' ' + it.h, class: cls || 'deco-sprite', 'aria-hidden': 'true', overflow: 'hidden' });
+    s.appendChild(svg('image', { href: a.file, x: 0, y: 0, width: a.pack.w, height: a.pack.h, preserveAspectRatio: 'none' }));
+    return s;
+  }
+  function decoMapArtReady() { return !!(V && vis.man && V.artItem(vis.man, 'map:world')); }
+  /* ===== 12-24 飾りの絵 ここまで ===== */
 
   /* ---------------- アプリの画面 ---------------- */
   function ctxTitles() {

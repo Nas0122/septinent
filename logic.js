@@ -3460,6 +3460,76 @@
     tween: visTween, tweenSteps: visTweenSteps, deltaText: visDeltaText, flourishOf: visFlourishOf, blobPath: visBlobPath,
     mapLayout: visMapLayout, mapCard: visMapCard, MAP_ORDER: VIS_MAP_ORDER, MAP_COLORS: VIS_MAP_COLORS };
   /* ===== 12-24 見た目の強化 ここまで ===== */
+  /* ===== 12-24 飾りの絵（画面の飾り・新しい背景と挿絵・絵の地図）ここから =====
+   * 飾りの小さなまとめ（art/packs/ui.js の globalThis.SeptinentUi）→ CSS の変数。app.js が最初の表示のあとに読んで :root に入れる。
+   * 絵が読めないときは何も変えない（今までの見た目のまま）。DOM なし（テストあり：web/tests/deco.test.mjs）
+   */
+  var DECO_NAME = /^[a-z0-9_]+$/;
+  function decoFileOk(f) { return typeof f === 'string' && VIS_ART_FILE.test(f) && f.indexOf('..') < 0; }
+  // → { file, vars: { '--d-ui': 'url(...)', '--dk-<名前>-p': 位置, '--dk-<名前>-s': 大きさ, '--dk-<名前>-r': 縦横比 }, names, frames: { 名前: { file, v, url, cls } } } / null
+  function decoVars(ui) {
+    if (!ui || typeof ui !== 'object' || !ui.items || typeof ui.items !== 'object' || !(ui.w > 0) || !(ui.h > 0) || !decoFileOk(ui.file)) return null;
+    var vars = { '--d-ui': 'url("' + ui.file + '")' }, names = [], pk = { w: ui.w, h: ui.h };
+    Object.keys(ui.items).sort().forEach(function (k) {
+      var m = /^ui:([a-z0-9_]+)$/.exec(k), it = ui.items[k];
+      if (!m || !it || !visNum(it.x) || !visNum(it.y) || !(it.w > 0) || !(it.h > 0) || it.x < 0 || it.y < 0 || it.x + it.w > ui.w || it.y + it.h > ui.h) return;
+      var f = visArtFit({ item: it, pack: pk }, 0, 0);
+      vars['--dk-' + m[1] + '-s'] = f.size; vars['--dk-' + m[1] + '-p'] = f.pos; vars['--dk-' + m[1] + '-r'] = it.w + ' / ' + it.h;
+      names.push(m[1]);
+    });
+    if (!names.length) return null;
+    var frames = {}, fr = ui.frames && typeof ui.frames === 'object' ? ui.frames : {};
+    Object.keys(fr).sort().forEach(function (n) {
+      var f = fr[n];
+      if (!DECO_NAME.test(n) || !f || !decoFileOk(f.file)) return;
+      frames[n] = { file: f.file, v: '--df-' + n, url: 'url("' + f.file + '")', cls: 'deco-f-' + n };
+    });
+    return { file: ui.file, vars: vars, names: names, frames: frames };
+  }
+  // 新しい挿絵（表の 364〜367：闘技大会・襲撃・取り立て／階級・進化）を報告の種類にあてる（なければ今までの絵）
+  [['tournament', ['ev:tournament', 'ev:after_battle']], ['raided', ['ev:raid', 'ev:after_battle']], ['raid_defended', ['ev:raid', 'ev:after_battle']],
+    ['guard_fought', ['ev:raid', 'ev:after_battle']], ['prof_rank_up', ['ev:rank_up', 'evc:work']], ['promotion', ['ev:rank_up', 'evc:social']],
+    ['rank_up', ['ev:rank_up', 'evc:growth']], ['evolution', ['ev:evolution', 'evc:growth']], ['rare_offer', ['ev:evolution', 'evc:growth']]
+  ].forEach(function (p) { VIS_EVENT_KEYS[p[0]] = p[1]; });
+  // 狩り場の背景（場所ごと：町はずれ〜街道＝街道、中間＝森、奥地＝奥地）
+  var DECO_HUNT_BG = { outskirts: 'bg:hunt_road', town: 'bg:hunt_road', road: 'bg:hunt_road', middle: 'bg:hunt_forest', deep: 'bg:hunt_deep' };
+  function decoHuntBg(area) { return [Object.prototype.hasOwnProperty.call(DECO_HUNT_BG, area) ? DECO_HUNT_BG[area] : 'bg:hunt_road']; }
+  // 上の演出の場所に新しい背景を足す（行動＝修行の場、戦い・狩り＝狩り場、家族＝家、戦争＝戦場）。ctx.huntArea は選んでいる狩り場
+  function decoStageScene(ui, open, ctx) {
+    if (!ui || typeof ui !== 'object') return { bg: [], fig: [], shape: null, caption: null };
+    var sc = visStageScene(ui, open, ctx);
+    ctx = ctx || {};
+    var cur = uiCurrent(ui), page = cur ? cur.page : null, add = null;
+    if (!page) {
+      if (ui.tab === 'act') add = ['bg:training_field'];
+      else if (ui.tab === 'battle') add = decoHuntBg(ctx.huntArea);
+      else if (ui.tab === 'fam') add = ['bg:family_home'];
+    } else if (page === 'hunt') add = decoHuntBg(ctx.huntArea);
+    else if (page === 'train') add = ['bg:training_field'];
+    else if (page === 'war' || page === 'totalWar') add = ['bg:war'];
+    else if (page === 'spouse' || page === 'kids') add = ['bg:family_home'];
+    if (add) sc.bg = add.concat(sc.bg.filter(function (k) { return add.indexOf(k) < 0; }));
+    return sc;
+  }
+  // 絵の世界地図（表の 349）の大陸の場所（360×360。絵の色＝属性の順に輪になっている：光の白から時計回り）
+  var DECO_MAP_ART = { w: 360, h: 360, sea: [181, 173],
+    pos: { aldia: [117, 94], silvan: [203, 81], grant: [269, 132], zarga: [271, 219], valka: [206, 274], necroa: [116, 247], celest: [87, 165] } };
+  // art が真なら、絵の地図に大陸の押せる所を合わせる（ほかは今まで通りの輪）
+  function decoMapLayout(res, open, towerRes, E, nowMs, art) {
+    var L = visMapLayout(res, open, towerRes, E, nowMs);
+    if (!art) return L;
+    var A = DECO_MAP_ART, dy = (A.h - L.h) / 2;
+    L.w = A.w; L.h = A.h; L.art = true;
+    L.sea = { cx: A.sea[0], cy: A.sea[1], rx: 70, ry: 56, path: visBlobPath(A.sea[0], A.sea[1], 60, 'sea', 11) };
+    L.continents.forEach(function (c) {
+      var p = Object.prototype.hasOwnProperty.call(A.pos, c.id) ? A.pos[c.id] : null;
+      if (p) { c.x = p[0]; c.y = p[1]; } else c.y = Math.round(c.y + dy);
+      c.path = visBlobPath(c.x, c.y, c.r, c.id, 9); c.labelY = c.y + 4;
+    });
+    return L;
+  }
+  VIS_API.decoVars = decoVars; VIS_API.stageScene = decoStageScene; VIS_API.mapLayout = decoMapLayout; VIS_API.huntBg = decoHuntBg; VIS_API.MAP_ART = DECO_MAP_ART;
+  /* ===== 12-24 飾りの絵 ここまで ===== */
   /* ===== 12-24 段階④（称号・アルバム・年代記・ランキング）ここから =====
    * 値はすべてサーバーの返事（重い返事の stage4、title_list・title_equip・album_get・album_visibility・ranking_get・chronicle_list の result）。
    * 称号・順位・一番乗りの計算はサーバー。ここは見せ方だけ（proposals/stage4/screens-needed.md）。DOM なし（app.js の「12-24 段階④」が使う）
