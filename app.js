@@ -199,6 +199,7 @@
     var cid = r.character ? r.character.charId : null;
     if (cid !== state.charId) { state.charId = cid; state.c = freshCaches(); }
     state.open = r;
+    s3bApply(r); // 12-23 段階③ まとまり②：届いているトレードの数・受け取り待ちの知らせ
   }
 
   function doOpen() {
@@ -209,6 +210,7 @@
         state.openError = null;
         state.lastOpenMs = Date.now();
         if (noticeKind === 'conn') setNotice('');
+        s3bPayoutToast(false); // 12-23 段階③ まとまり②
       } catch (e) {
         state.openError = errText(e);
         if (state.open) setNotice(state.openError, 'conn'); // 2回目以降の失敗は、今の画面のまま上に出す
@@ -228,6 +230,7 @@
         var r = await api(action, params);
         applyResponse(r);
         if (opts.done) opts.done(r);
+        s3bPayoutToast(true); // 12-23 段階③ まとまり②
         return r;
       } catch (e) {
         if (opts.fail) opts.fail(e); else toast(errText(e), 'error');
@@ -607,19 +610,409 @@
     });
   }
 
+  /* ===== 12-24 見た目の強化（絵・地図・動き）ここから =====
+   * 絵は使うときに初めて art/packs/manifest.js を読む（最初の表示は遅くしない）。まとめ絵（webp）は、その絵を出すときに読む。
+   * 絵がない・読めないときは何も出さない（空の箱も出さない）。動きは CSS（transform と opacity）。「視差効果を減らす」設定では CSS 側で止める。
+   * 決まりごとは logic.js の W.vis（テストあり）。
+   */
+  var V = W.vis || null;
+  var vis = { man: null, manState: 'none', pending: [], loaded: {}, prevUi: null, lastKey: null, hud: {}, hudChar: null, tw: {},
+    prevCh: null, prevForm: undefined, stageSig: null, queue: [], navT: null, mapSel: null };
+  var visRM = (function () { try { return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches); } catch (e) { return false; } })();
+  var visRaf = typeof window.requestAnimationFrame === 'function' ? function (f) { return window.requestAnimationFrame(f); } : null;
+  function visManifest(cb) {
+    if (!vis.man && window.SeptinentArt && window.SeptinentArt.items) { vis.man = window.SeptinentArt; vis.manState = 'ready'; }
+    if (vis.man) { if (cb) cb(vis.man); return; }
+    if (vis.manState === 'failed') return;
+    if (cb) vis.pending.push(cb);
+    if (vis.manState === 'loading') return;
+    vis.manState = 'loading';
+    var s = document.createElement('script');
+    s.src = 'art/packs/manifest.js';
+    s.async = true;
+    s.onload = function () {
+      vis.man = window.SeptinentArt && window.SeptinentArt.items ? window.SeptinentArt : null;
+      vis.manState = vis.man ? 'ready' : 'failed';
+      var p = vis.pending; vis.pending = [];
+      if (vis.man) p.forEach(function (f) { try { f(vis.man); } catch (e) { /* 絵は飾りなので止めない */ } });
+    };
+    s.onerror = function () { vis.manState = 'failed'; vis.pending = []; };
+    document.head.appendChild(s);
+  }
+  // box に keys の最初にある絵を出す。o = { fy, aspect（箱の縦横比を絵に合わせる）, ok(a), miss() }
+  function visArt(box, keys, o) {
+    o = o || {};
+    if (!V || !box) return;
+    var list = (keys || []).filter(Boolean);
+    if (!list.length) { if (o.miss) o.miss(); return; }
+    visManifest(function (man) {
+      if (!box.isConnected || (o.still && !o.still())) return;
+      var a = o.small && V.artPickSmall ? V.artPickSmall(man, list) : V.artPick(man, list); // 12-24 小さな札は小さな写し（events_s など）
+      if (!a) { if (o.miss) o.miss(); return; }
+      box.classList.add('vis-ok');
+      if (o.aspect) box.style.aspectRatio = a.item.w + ' / ' + a.item.h;
+      visPaint(box, a, o.fy);
+      if (o.ok) o.ok(a);
+    });
+  }
+  function visPaint(box, a, fy) {
+    var fit = V.artFit(a, box.clientWidth, box.clientHeight, fy);
+    box._visArt = { a: a, fy: fy };
+    box.style.backgroundImage = a.bg;
+    box.style.backgroundSize = fit.size;
+    box.style.backgroundPosition = fit.pos;
+    box.style.backgroundRepeat = 'no-repeat';
+    box.setAttribute('data-art', a.key);
+    var url = a.file;
+    if (!url || vis.loaded[url]) { box.classList.add('vis-ready'); return; }
+    var img = new Image();
+    img.onload = function () { vis.loaded[url] = true; box.classList.add('vis-ready'); };
+    img.src = url;
+  }
+  // 小さな絵（一覧の顔・紋章・挿絵）。絵がなければ消える
+  function visThumb(parent, keys, cls, first, fy, small) {
+    if (!V || !parent) return null;
+    var t = el('i', 'vis-thumb vis-art' + (cls ? ' ' + cls : ''));
+    t.setAttribute('aria-hidden', 'true');
+    if (first && parent.firstChild) parent.insertBefore(t, parent.firstChild); else parent.appendChild(t);
+    visArt(t, keys, { fy: fy === undefined ? 0.15 : fy, small: !!small, miss: function () { if (t.parentNode) t.parentNode.removeChild(t); } });
+    return t;
+  }
+  function visRepaintAll() {
+    Array.prototype.forEach.call(document.querySelectorAll('.vis-art[data-art]'), function (b) { if (b._visArt) visPaint(b, b._visArt.a, b._visArt.fy); });
+  }
+  var visResizeT = null;
+  window.addEventListener('resize', function () { clearTimeout(visResizeT); visResizeT = setTimeout(visRepaintAll, 200); });
+  document.addEventListener('visibilitychange', function () { var r = $('root'); if (r) r.classList.toggle('vis-paused', !!document.hidden); });
+  // 押したところから墨がにじむ・決定ボタンは筆が走る
+  document.addEventListener('pointerdown', function (ev) {
+    var b = ev.target && ev.target.closest ? ev.target.closest('.btn') : null;
+    if (!b || b.disabled || visRM) return;
+    var r = b.getBoundingClientRect();
+    if (r.width > 0) { b.style.setProperty('--vx', Math.round((ev.clientX - r.left) / r.width * 100) + '%'); b.style.setProperty('--vy', Math.round((ev.clientY - r.top) / r.height * 100) + '%'); }
+    b.classList.remove('vis-press'); void b.offsetWidth; b.classList.add('vis-press');
+    setTimeout(function () { b.classList.remove('vis-press'); }, 600);
+  }, true);
+  // 戦いの結果に敵の絵のキーを足す（logic.js の battleResultLines を包む）
+  if (V && typeof W.battleResultLines === 'function' && !W.battleResultLines.visWrapped) {
+    var visBRL = W.battleResultLines;
+    W.battleResultLines = function (kind, r, EE) { var b = visBRL(kind, r, EE); if (b && r) b.art = V.battleKeys(kind, r); return b; };
+    W.battleResultLines.visWrapped = true;
+  }
+
+  /* ---- 上の演出の場所：背景がゆっくり動き、ページに合う絵を出す ---- */
+  function visCtx() {
+    var o = state.open, c = state.c, cur = W.uiCurrent(state.ui), x = { lastHunt: c.lastBattle && c.lastBattle.hunt ? c.lastBattle.hunt.art : null };
+    if (c.npcs && c.npcs.length) x.npcFirst = c.npcs[0].slot;
+    if (cur && cur.page === 'npc' && c.npcs) { var n = c.npcs.filter(function (y) { return y.slot === cur.arg; })[0]; if (n) { x.npcSlot = n.slot; x.npcName = n.name; } }
+    if (o && o.guild && o.guild.guildId) x.guildId = o.guild.guildId;
+    try {
+      var fv = c.s3 && c.s3.fac && W.factionsView ? W.factionsView(c.s3.fac, o, Date.now()) : null;
+      var m = fv && fv.factions ? fv.factions.filter(function (f) { return f.member; })[0] : null;
+      if (m) x.factionId = m.id;
+    } catch (e) { /* なければ騎士団 */ }
+    return x;
+  }
+  function visStage() {
+    if (!V || !state.open || !state.open.character) return;
+    var stage = document.querySelector('#view-home .stage');
+    if (!stage) return;
+    var layer = $('vis-scene');
+    if (!layer) {
+      layer = el('div', 'vis-scene');
+      layer.id = 'vis-scene';
+      layer.setAttribute('aria-hidden', 'true');
+      var bg0 = el('div', 'vis-bg vis-art'); bg0.id = 'vis-bg';
+      var fig0 = el('div', 'vis-fig vis-art'); fig0.id = 'vis-fig';
+      var cap0 = el('span', 'vis-cap'); cap0.id = 'vis-cap';
+      var pet = el('div', 'vis-petals');
+      for (var i = 0; i < 6; i++) pet.appendChild(el('i', 'vis-petal p' + i));
+      layer.appendChild(bg0); layer.appendChild(fig0); layer.appendChild(pet); layer.appendChild(cap0);
+      stage.insertBefore(layer, stage.firstChild);
+    }
+    var ch = state.open.character, sc = V.stageScene(state.ui, state.open, visCtx()), cont = W.continentArt(ch.continent);
+    var sig = JSON.stringify([cont, sc.bg, sc.fig, sc.shape, sc.caption]);
+    if (sig === vis.stageSig) return; // 同じ場面なら動きをやり直さない
+    vis.stageSig = sig;
+    var bg = $('vis-bg'), fig = $('vis-fig'), cap = $('vis-cap');
+    function contBg() {
+      bg.className = 'vis-bg vis-art vis-bg-cont'; bg._visArt = null; bg.removeAttribute('data-art');
+      bg.style.backgroundImage = cont ? 'var(--art-bg_' + cont + '_jpg)' : '';
+      bg.style.backgroundSize = ''; bg.style.backgroundPosition = '';
+      if (cont) bg.classList.add('vis-ready');
+    }
+    contBg();
+    cap.textContent = '';
+    stage.classList.remove('vis-has-fig', 'vis-fig-figure', 'vis-fig-vignette', 'vis-fig-emblem', 'vis-has-bg');
+    var still = function () { return vis.stageSig === sig; };
+    if (sc.bg.length) visArt(bg, sc.bg, { fy: 0.4, still: still, ok: function () { bg.classList.remove('vis-bg-cont'); stage.classList.add('vis-has-bg'); cap.textContent = sc.caption || ''; } });
+    fig.className = 'vis-fig vis-art' + (sc.shape ? ' vis-' + sc.shape : '');
+    fig.style.backgroundImage = ''; fig.style.aspectRatio = ''; fig._visArt = null; fig.removeAttribute('data-art');
+    fig.title = '';
+    if (sc.fig.length) visArt(fig, sc.fig, { fy: 0, still: still, small: sc.shape === 'vignette', aspect: sc.shape !== 'vignette', ok: function () { stage.classList.add('vis-has-fig', 'vis-fig-' + sc.shape); } });
+  }
+
+  /* ---- 一覧が入れ替わるときの動き（前へ・戻る・タブ）と、行が順に出る ---- */
+  function visQueue(f) { vis.queue.push(f); }
+  function visAfterScroll(sc) {
+    if (!V) return;
+    var key = state.scrollKey, fresh = key !== vis.lastKey, dir = fresh ? V.navDir(vis.prevUi, state.ui) : null;
+    vis.lastKey = key;
+    vis.prevUi = { tab: state.ui.tab, stack: state.ui.stack.slice() };
+    var q = vis.queue; vis.queue = [];
+    q.forEach(function (f) { try { f(fresh && !visRM); } catch (e) { /* 飾り */ } });
+    if (!fresh || visRM) return;
+    var rows = sc.querySelectorAll('.li');
+    for (var i = 0; i < rows.length && i < 10; i++) rows[i].style.setProperty('--vi', i);
+    sc.classList.remove('vis-fwd', 'vis-back', 'vis-tab', 'vis-in');
+    void sc.offsetWidth;
+    sc.classList.add('vis-in');
+    if (dir) sc.classList.add('vis-' + dir);
+    clearTimeout(vis.navT);
+    vis.navT = setTimeout(function () { sc.classList.remove('vis-fwd', 'vis-back', 'vis-tab', 'vis-in'); }, 420);
+  }
+
+  /* ---- 上の帯の数（銀貨・戦力）が動いて、増えた分が浮かぶ。階級が上がった・進化したら花びら ---- */
+  function visAfterApp() {
+    if (!V) return;
+    var o = state.open, ch = o && o.character;
+    if (!ch) return;
+    var same = vis.hudChar === ch.charId;
+    vis.hudChar = ch.charId;
+    visHudNum('hud-silver', 'silver', ch.money, same);
+    visHudNum('hud-power', 'power', W.combatPowerOf(E, ch), same);
+    var form = o.evolution && o.evolution.form ? { id: o.evolution.form.id || null } : null;
+    var fl = vis.prevCh ? V.flourishOf(vis.prevCh, ch, vis.prevForm, form) : null;
+    vis.prevCh = { charId: ch.charId, rank: ch.rank ? { stage: ch.rank.stage, id: ch.rank.id } : null };
+    vis.prevForm = form;
+    if (fl) visBurst(fl === 'evolve' ? '姿が変わった' : '階級が上がった');
+  }
+  function visHudNum(id, k, v, same) {
+    var x = $(id);
+    var prev = vis.hud[k];
+    vis.hud[k] = typeof v === 'number' && isFinite(v) ? v : null;
+    if (!x || !same || typeof prev !== 'number' || vis.hud[k] === null || Math.abs(prev - v) < 0.05) return;
+    var d = V.deltaText(v - prev);
+    if (d && x.parentNode) {
+      var f = el('span', 'vis-float ' + (v > prev ? 'up' : 'down'), d);
+      f.setAttribute('aria-hidden', 'true');
+      x.parentNode.appendChild(f);
+      setTimeout(function () { if (f.parentNode) f.parentNode.removeChild(f); }, 1400);
+    }
+    if (!visRaf || visRM) return;
+    var t0 = null, from = prev, to = v, tok = {};
+    vis.tw[k] = tok;
+    var step = function (ts) {
+      if (vis.tw[k] !== tok) return;
+      if (t0 === null) t0 = ts;
+      var t = Math.min(1, (ts - t0) / 650);
+      x.textContent = W.fmtShort(t >= 1 ? to : V.tween(from, to, t));
+      if (t < 1) visRaf(step);
+    };
+    visRaf(step);
+  }
+  function visBurst(text) {
+    var stage = document.querySelector('#view-home .stage');
+    if (!stage || visRM) return;
+    var b = el('div', 'vis-burst');
+    b.setAttribute('aria-hidden', 'true');
+    for (var i = 0; i < 10; i++) b.appendChild(el('i', 'vis-spark s' + i));
+    b.appendChild(el('span', 'vis-burst-t', text));
+    stage.appendChild(b);
+    setTimeout(function () { if (b.parentNode) b.parentNode.removeChild(b); }, 1800);
+  }
+  // 数が0から目標まで数え上がる（結果の能力の変化）
+  function visCount(r, diff) {
+    var v = r ? r.querySelector('.v') : null;
+    if (!v || typeof diff !== 'number' || !isFinite(diff)) return;
+    var fin = v.textContent;
+    visQueue(function (fresh) {
+      if (!fresh || !visRaf) return;
+      var t0 = null;
+      var step = function (ts) {
+        if (!v.isConnected) return;
+        if (t0 === null) t0 = ts;
+        var t = Math.min(1, (ts - t0) / 700);
+        v.textContent = t >= 1 ? fin : W.fmtSigned(Math.round(V.tween(0, diff, t) * 10) / 10);
+        if (t < 1) visRaf(step);
+      };
+      visRaf(step);
+    });
+  }
+
+  /* ---- 出来事（留守のあいだ）：挿絵・手紙のように開く・良い知らせは金、悪い知らせは赤・祝いの飾り ---- */
+  function visEventRow(tr, e, tone) {
+    if (!V || !tr || !e) return;
+    tr.classList.add('vis-ev');
+    if (!tone) tr.classList.add('vis-ev-plain');
+    visThumb(tr, V.eventKeys(e), 'vis-ev-pic', true, 0.5, true);
+    var flo = V.eventFlourish(e.type);
+    if (flo) tr.classList.add('vis-flourish');
+    var idx = tr.parentNode ? tr.parentNode.children.length - 1 : 0;
+    visQueue(function (fresh) {
+      if (!fresh) return;
+      tr.style.setProperty('--vl', Math.min(idx, 8));
+      tr.classList.add('vis-letter');
+      if (flo) for (var i = 0; i < 5; i++) tr.appendChild(el('i', 'vis-spark s' + i));
+    });
+  }
+
+  /* ---- 戦いの結果に敵の絵 ---- */
+  function visFoe(card, b) {
+    if (!b || !b.art || !b.art.length) return;
+    var t = visThumb(card, b.art, 'vis-foe', true, 0.2);
+    if (t) card.classList.add('vis-has-foe');
+  }
+
+  /* ---- 人物：立ち絵の札 ---- */
+  function visNpcHero(box, n) {
+    if (!V || !n) return;
+    var h = el('div', 'vis-npc');
+    var pic = el('div', 'vis-npc-pic vis-art');
+    pic.setAttribute('aria-hidden', 'true');
+    h.appendChild(pic);
+    var t = el('div', 'vis-npc-txt');
+    t.appendChild(el('p', 'vis-npc-name', n.name + '・' + n.familyName));
+    t.appendChild(el('p', 'vis-npc-role', [n.role, W.raceNameOf(E, n.race), n.rankName].filter(Boolean).join('・')));
+    h.appendChild(t);
+    h.hidden = true;
+    box.appendChild(h);
+    visArt(pic, [V.npcKey(n.slot)], { fy: 0, ok: function () { h.hidden = false; visPaint(pic, pic._visArt.a, 0); } });
+  }
+
+  /* ---- 進化：今の姿・2つの道の姿・眠っている力 ---- */
+  function visEvoNow(head) {
+    var ea = V ? V.evoArt(state.open, E) : null;
+    if (!ea || !ea.now.length) return;
+    head.classList.add('vis-evo-head');
+    visThumb(head, ea.now, 'vis-evo-now', true, 0);
+  }
+  function visEvoPaths(box) {
+    var ea = V ? V.evoArt(state.open, E) : null;
+    if (!ea || !ea.paths.length) return;
+    var strip = el('div', 'vis-evo-strip');
+    strip.hidden = true;
+    ea.paths.forEach(function (p) {
+      var col = el('div', 'vis-evo-path');
+      col.appendChild(el('p', 'vis-evo-pname', p.name + 'の道'));
+      var pics = el('div', 'vis-evo-pics');
+      p.tiers.forEach(function (t) {
+        var f = el('figure', 'vis-evo-fig');
+        var pic = el('div', 'vis-evo-pic vis-art');
+        pic.setAttribute('aria-hidden', 'true');
+        f.appendChild(pic);
+        f.appendChild(el('figcaption', null, t.tier + '段目「' + t.name + '」'));
+        pics.appendChild(f);
+        visArt(pic, [t.key], { fy: 0, ok: function () { strip.hidden = false; visPaint(pic, pic._visArt.a, 0); }, miss: function () { f.classList.add('vis-none'); } });
+      });
+      col.appendChild(pics);
+      strip.appendChild(col);
+    });
+    box.appendChild(strip);
+  }
+  function visEvoRare(hero) {
+    var ea = V ? V.evoArt(state.open, E) : null;
+    if (!ea || !ea.rare.length) return;
+    visThumb(hero, ea.rare, 'vis-rare-fig', true, 0);
+  }
+
+  /* ---- 世界地図：内海のまわりに7つの大陸。押すと札が出る ---- */
+  function visWorldMap(box) {
+    if (!V) return;
+    var c3 = state.c.s3 || {}, L = V.mapLayout(c3.wmap, state.open, c3.tw, E, Date.now());
+    if (!L.continents.length) return;
+    var wrap = el('div', 'vis-map');
+    var pic = el('div', 'vis-map-pic vis-art');
+    pic.setAttribute('aria-hidden', 'true');
+    wrap.appendChild(pic);
+    var s = svg('svg', { viewBox: '0 0 ' + L.w + ' ' + L.h, class: 'vis-map-svg', role: 'group', 'aria-label': '世界地図。大陸を押すと、くわしく出ます' });
+    var defs = svg('defs');
+    var f1 = svg('filter', { id: 'vis-wc', x: '-20%', y: '-20%', width: '140%', height: '140%' });
+    f1.appendChild(svg('feTurbulence', { type: 'fractalNoise', baseFrequency: '0.04', numOctaves: 2, seed: 7, result: 'n' }));
+    f1.appendChild(svg('feDisplacementMap', { in: 'SourceGraphic', in2: 'n', scale: 7, xChannelSelector: 'R', yChannelSelector: 'G', result: 'd' }));
+    f1.appendChild(svg('feGaussianBlur', { in: 'd', stdDeviation: 1.4 }));
+    defs.appendChild(f1);
+    var f2 = svg('filter', { id: 'vis-ink', x: '-10%', y: '-10%', width: '120%', height: '120%' });
+    f2.appendChild(svg('feTurbulence', { type: 'fractalNoise', baseFrequency: '0.06', numOctaves: 1, seed: 3, result: 'n' }));
+    f2.appendChild(svg('feDisplacementMap', { in: 'SourceGraphic', in2: 'n', scale: 4, xChannelSelector: 'R', yChannelSelector: 'G' }));
+    defs.appendChild(f2);
+    var f3 = svg('filter', { id: 'vis-paper' });
+    f3.appendChild(svg('feTurbulence', { type: 'fractalNoise', baseFrequency: '0.9', numOctaves: 1, seed: 11 }));
+    f3.appendChild(svg('feColorMatrix', { values: '0 0 0 0 0.9  0 0 0 0 0.82  0 0 0 0 0.7  0 0 0 0.09 0' }));
+    defs.appendChild(f3);
+    s.appendChild(defs);
+    s.appendChild(svg('path', { d: L.sea.path, fill: '#2b4f58', opacity: 0.55, filter: 'url(#vis-wc)', class: 'vis-sea' }));
+    s.appendChild(svg('ellipse', { cx: L.sea.cx, cy: L.sea.cy, rx: 122, ry: 104, fill: 'none', stroke: '#c9b48e', 'stroke-width': 0.8, 'stroke-dasharray': '2 5', opacity: 0.45 }));
+    var seaT = svg('text', { x: L.sea.cx, y: L.sea.cy + 4, 'text-anchor': 'middle', class: 'vis-sea-t' });
+    seaT.textContent = '内海';
+    s.appendChild(seaT);
+    var card = el('div', 'vis-map-card');
+    var nodes = {};
+    L.continents.forEach(function (c) {
+      var g = svg('g', { class: 'vis-cont' + (c.mine ? ' mine' : '') + (c.tone ? ' ' + c.tone : ''), tabindex: 0, role: 'button', 'aria-label': c.name + '・情勢 ' + c.stageName + (c.mine ? '・今いる大陸' : '') });
+      g.appendChild(svg('path', { d: c.path, fill: c.color, opacity: 0.78, filter: 'url(#vis-wc)', class: 'vis-land' }));
+      g.appendChild(svg('path', { d: c.path, fill: 'none', stroke: c.ink, 'stroke-width': 1, opacity: 0.85, filter: 'url(#vis-ink)', class: 'vis-shore' }));
+      if (c.mine) g.appendChild(svg('ellipse', { cx: c.x, cy: c.y, rx: 44, ry: 37, fill: 'none', stroke: '#ffd59a', 'stroke-width': 1.6, class: 'vis-pulse' }));
+      var tn = svg('text', { x: c.x, y: c.labelY - 4, 'text-anchor': 'middle', class: 'vis-cont-name' });
+      tn.textContent = c.name;
+      g.appendChild(tn);
+      var ts = svg('text', { x: c.x, y: c.labelY + 12, 'text-anchor': 'middle', class: 'vis-cont-stage' + (c.tone ? ' ' + c.tone : '') });
+      ts.textContent = c.stageName;
+      g.appendChild(ts);
+      var mx = c.x + 26;
+      if (c.hasEvent) { g.appendChild(svg('circle', { cx: mx, cy: c.y - 26, r: 4.5, class: 'vis-mark ' + (c.eventTone || 'plain') })); mx -= 12; }
+      if (c.war || c.raid) { var wt = svg('text', { x: mx, y: c.y - 22, 'text-anchor': 'middle', class: 'vis-mark-t' }); wt.textContent = c.war ? '⚔' : '!'; g.appendChild(wt); }
+      if (c.mine) {
+        var pin = svg('path', { d: 'M' + c.x + ' ' + (c.y - 18) + 'l-5 -9a6 6 0 1 1 10 0z', class: 'vis-pin' });
+        g.appendChild(pin);
+      }
+      var pick = function () { vis.mapSel = c.id; showCard(); };
+      g.addEventListener('click', pick);
+      g.addEventListener('keydown', function (ev) { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); pick(); } });
+      nodes[c.id] = g;
+      s.appendChild(g);
+    });
+    s.appendChild(svg('rect', { x: 0, y: 0, width: L.w, height: L.h, filter: 'url(#vis-paper)', 'pointer-events': 'none' }));
+    wrap.appendChild(s);
+    box.appendChild(wrap);
+    box.appendChild(card);
+    visArt(pic, ['map:world'], { fy: 0.5, ok: function () { wrap.classList.add('vis-has-pic'); } });
+    function showCard() {
+      var sel = L.continents.filter(function (c) { return c.id === vis.mapSel; })[0] || L.continents.filter(function (c) { return c.mine; })[0] || L.continents[0];
+      Object.keys(nodes).forEach(function (id) { nodes[id].classList.toggle('sel', id === sel.id); nodes[id].setAttribute('aria-pressed', id === sel.id ? 'true' : 'false'); });
+      var v = V.mapCard(sel);
+      clear(card);
+      card.className = 'vis-map-card' + (v.tone ? ' ' + v.tone : '');
+      var hd = el('div', 'vis-map-card-h');
+      hd.appendChild(el('span', 'vis-map-card-name', v.title));
+      v.marks.forEach(function (m) { hd.appendChild(el('span', 'pill vis-mark-pill ' + m.cls, m.text)); });
+      card.appendChild(hd);
+      v.lines.forEach(function (t) { card.appendChild(el('p', 'vis-map-card-l', t)); });
+      var acts = el('div', 'vis-map-card-a');
+      v.actions.forEach(function (a) { acts.appendChild(miniBtn(a.label, function () { go(a.page); }, a.id === 'travel' || a.id === 'goal')); });
+      card.appendChild(acts);
+      if (!card.isConnected) return;
+      card.classList.remove('vis-open'); void card.offsetWidth; card.classList.add('vis-open');
+    }
+    showCard();
+  }
+  /* ===== 12-24 見た目の強化 ここまで ===== */
+
   /* ---------------- アプリの画面 ---------------- */
   function ctxTitles() {
     var o = state.open, ch = o.character, cur = W.uiCurrent(state.ui), npc = null;
     if (cur && cur.page === 'npc' && state.c.npcs) npc = state.c.npcs.filter(function (x) { return x.slot === cur.arg; })[0];
     var it = cur && cur.page === 'item' ? W.findGearItem(o, cur.arg, E) : null;
     return { towerName: o.status && o.status.tower ? o.status.tower.towerName : null, continentName: W.continentNameOf(E, ch.continent),
-      npcName: npc ? npc.name + '・' + npc.familyName : null, itemName: it ? it.item.name : null };
+      npcName: npc ? npc.name + '・' + npc.familyName : null, itemName: it ? it.item.name : null,
+      rankTitle: s4RankTitle(cur), albumName: s4AlbumName(cur) }; // 12-24 段階④
   }
   function renderApp() {
     renderStage();
     renderBar();
     renderTabs();
     renderScroll();
+    visAfterApp(); // 12-24 見た目の強化
     if (state.ceremonyPending) {
       state.ceremonyPending = false;
       var items = W.pendingItems(state.open, Date.now());
@@ -647,6 +1040,7 @@
     // 12-20 本人「キャラ絵を立ち絵を無くし現在いる大陸とその情勢を表示して」：立ち絵は出さず、今いる大陸の札を出す
     fig.hidden = true;
     $('stage-label').textContent = W.stageLabel(state.ui);
+    visStage(); // 12-24 見た目の強化
     $('stage-when').textContent = W.seasonText(state.open);
     renderRegion();
     renderCover(ch);
@@ -666,6 +1060,7 @@
     var top = el('div', 'region-top');
     top.appendChild(el('span', 'region-name', rv.name));
     if (rv.state) top.appendChild(el('span', 'pill region-state' + (rv.stateTone ? ' ' + rv.stateTone : ''), '情勢 ' + rv.state));
+    if (rv.priceText) top.appendChild(el('span', 'pill plain region-price', rv.priceText)); // 12-20 段階③：物価の倍率
     box.appendChild(top);
     if (rv.sub) box.appendChild(el('p', 'region-sub', rv.sub));
     box.appendChild(el('p', 'region-event' + (rv.event ? ' on' : ''), rv.eventText));
@@ -711,6 +1106,8 @@
     badges.appendChild(el('span', 'pill plain', '体調 ' + W.fmtInt(ch.health)));
     // 12-20 本人「名前は上部の表示で」「上部を整理」：名前の札はやめ、種族・性別・年齢だけ小さな札に。大陸は大陸の札、暦は左上
     badges.appendChild(el('span', 'pill plain', [W.raceNameOf(E, ch.race), W.sexName(ch.sex), W.fmtInt(ch.age) + '歳'].join('・')));
+    var tp4 = W.s4 ? W.s4.titlePill(o) : null; // 12-24 段階④：付けている称号（押すと称号の一覧）
+    if (tp4) { var tb4 = el('button', 'pill strong cover-title', '称号 ' + tp4); tb4.type = 'button'; tb4.addEventListener('click', function () { go('titles'); }); badges.appendChild(tb4); }
     card.appendChild(badges);
   }
   function renderBar() {
@@ -728,9 +1125,59 @@
     $('hud-name').textContent = hud ? hud.name : '';
     $('hud-silver').textContent = hud ? hud.silver : '';
     $('hud-power').textContent = hud ? hud.power : '';
+    // 12-23 短く出した数のもとの額（長押し・読み上げ用）
+    $('hud-silver').title = hud ? '銀貨 ' + hud.silverFull : '';
+    $('hud-power').title = hud ? '戦力 ' + hud.powerFull : '';
     var ap = W.liveActionPoints(o.status, Date.now());
     $('bar-ap').textContent = ap ? '行動力 ' + ap.points : '';
+    hudMarksRender(o); // 12-24 帯の印（仮）
   }
+  /* ===== 12-24 帯の印（仮）ここから =====（screens-needed.md 0-2。本人の確認待ち）
+   * 手配度1以上：名前の横に「手配」→ 懸賞金と手配書。戦争中・もうすぐ戦争：帯の下に細い帯 → 戦争の様子。正体が知られた：帯のふちを赤く＋短い一行。
+   * 決まりごとは logic.js の hudMarks。返事に factions・war がなければ何も出さない */
+  var hudMarkSig = null;
+  function hudMarkGo(page, tab) {
+    var cur = W.uiCurrent(state.ui);
+    if (cur && cur.page === page) return;
+    state.ui = W.uiGoTab(state.ui, tab);
+    go(page);
+  }
+  function hudMarksRender(o) {
+    var hud = document.querySelector('#view-home .hud');
+    if (!hud || typeof W.hudMarks !== 'function') return;
+    var m = W.hudMarks(o, Date.now());
+    var sig = JSON.stringify(m);
+    if (sig === hudMarkSig) return; // 同じなら作り直さない（動きをやり直さない）
+    hudMarkSig = sig;
+    var wb = $('hud-wanted');
+    if (!wb) {
+      wb = el('button', 'hud-wanted', '手配');
+      wb.type = 'button'; wb.id = 'hud-wanted';
+      wb.addEventListener('click', function () { hudMarkGo('wanted', wb.getAttribute('data-tab') || 'act'); });
+      var nm = $('hud-name');
+      if (nm && nm.nextSibling) hud.insertBefore(wb, nm.nextSibling); else hud.appendChild(wb);
+    }
+    wb.hidden = !m.wanted;
+    wb.textContent = m.wanted ? m.wanted.text : '';
+    if (m.wanted) { wb.setAttribute('aria-label', m.wanted.label); wb.title = m.wanted.label; wb.setAttribute('data-tab', m.wanted.tab); wb.setAttribute('data-level', String(Math.min(5, m.wanted.level))); }
+    hud.classList.toggle('hud-exposed', m.exposed);
+    var strip = $('hud-strip');
+    if (!strip) {
+      strip = el('div', 'hud-strip'); strip.id = 'hud-strip';
+      hud.parentNode.insertBefore(strip, hud.nextSibling);
+    }
+    strip.textContent = '';
+    if (m.exposedText) { var ex = el('div', 'hud-exposed-line', m.exposedText); ex.setAttribute('role', 'status'); strip.appendChild(ex); }
+    if (m.war) {
+      var wbtn = el('button', 'hud-war ' + m.war.phase, m.war.text);
+      wbtn.type = 'button';
+      wbtn.setAttribute('aria-label', m.war.text + '。戦争の様子を開く');
+      wbtn.addEventListener('click', function () { hudMarkGo(m.war.page, m.war.tab); });
+      strip.appendChild(wbtn);
+    }
+    strip.hidden = !strip.firstChild;
+  }
+  /* ===== 12-24 帯の印（仮）ここまで ===== */
   function renderTabs() {
     Array.prototype.forEach.call(document.querySelectorAll('.tab'), function (b) {
       var on = b.getAttribute('data-tab') === state.ui.tab;
@@ -772,6 +1219,10 @@
     if (page === 'guilds') { state.c.guildList = null; state.c.guildsErr = null; }
     if (page === 'board' && !state.c.boardLoaded) loadBoard();
     if ((page === 'npcs' || page === 'npc') && state.c.npcsFor !== ch.continent) loadNpcs();
+    s3Enter(page); // 12-20 段階③ まとまり①：職業・旅・地図・年代記・目標・ギルドの治め方・税の画面を開いたら読む
+    s3bEnter(page); // 12-23 段階③ まとまり②：塔の争い・競り・作る・市場・トレードの画面を開いたら読む
+    s3cEnter(page); // 12-23 段階③ まとまり③④：勢力・手配書・襲撃・護衛・ギルドを奪う・戦争・総力戦・闘技大会の画面を開いたら読む
+    s4Enter(page); // 12-24 段階④：称号・アルバム・一番乗り・ランキングの画面を開いたら読む
   }
 
   function renderScroll() {
@@ -782,8 +1233,10 @@
     clear(sc);
     sc.setAttribute('data-page', cur ? cur.page : state.ui.tab);
     var fn = cur ? PAGE_RENDER[cur.page] : ROOT_RENDER[state.ui.tab];
-    if (fn) fn(sc, cur ? cur.arg : null);
+    if (cur && s3OffPage(cur.page)) note(sc, 'この機能はまだ使えません'); // 12-23 段階③ まとまり③④：サーバーで切ってある段階③の画面は、ボタンを出さない
+    else if (fn) fn(sc, cur ? cur.arg : null);
     sc.scrollTop = keep;
+    visAfterScroll(sc); // 12-24 見た目の強化
   }
 
   /* ---------- ホーム ---------- */
@@ -837,12 +1290,20 @@
     // 12-20 段階② バッチ2：進化（古い返事にはないので出さない）。装備・流派・師匠は「戦い」タブへ移した
     var evv = W.evolutionView(o, E), pills = W.selfPills(o);
     if (evv) row(g2, { label: '進化', pill: pills.evolution, value: pills.evolution ? null : evv.summary, onClick: function () { go('evolution'); } });
+    if (W.s4 && W.s4.hasStage4(o)) row(g2, { label: '称号', value: W.s4.titleRowValue(o), onClick: function () { go('titles'); } }); // 12-24 段階④
     sec(box, '世界');
     var g3 = grp(box);
     var cal = W.worldCalendar(o);
     row(g3, { label: (cal.year === null ? '' : W.yearText(cal.year)) + (cal.season ? ' ' + cal.season : ''), value: W.worldLine(E, o) });
     var tr = W.treasuryText(o, E);
     if (tr) row(g3, { label: tr.label, sub: tr.multText, tall: true, value: tr.value, valueCls: tr.low ? 'bad' : null });
+    // 12-20 段階③ まとまり①：世界情勢の地図・年代記・税と物価（古い返事には出さない）
+    if (W.hasStage3(o)) {
+      row(g3, { label: '世界情勢の地図', value: W.worldStateRowValue(o) || '', onClick: function () { go('worldMap'); } });
+      row(g3, { label: '年代記', onClick: function () { go('chronicle'); } });
+      row(g3, { label: '税と物価', value: W.priceText(o.prices && o.prices.price) || '', onClick: function () { go('tax'); } });
+      if (W.warHomeRow(o)) row(g3, { label: '戦争', value: W.warRowValue(o, Date.now()), valueCls: 'bad', onClick: function () { go('war'); } }); // 12-23 段階③ まとまり③④
+    }
     note(box, cal.shared
       ? '塔暦はみんなで同じ暦です。2026年12月18日を含む年が塔暦1年です。季節は現実8時間の1年を、春夏秋冬に2時間ずつ分けたものです。'
       : '⚠ 塔暦の年は、今のキャラの生まれ年＋年齢です。季節は現実8時間の1年を4つに分けたものです。');
@@ -881,11 +1342,11 @@
     sec(box, 'ゲーム' + s.years + '年のまとめ（能力の変化）');
     var g = grp(box);
     if (!s.abilities.length) row(g, { label: '目立った変化はありません' });
-    s.abilities.forEach(function (a) { row(g, { label: a.name, value: a.text, valueCls: a.diff > 0 ? 'good' : 'bad' }); });
+    s.abilities.forEach(function (a) { row(g, { label: a.name, value: a.text, valueCls: a.diff > 0 ? 'good' : 'bad' }); visCount(g.lastChild, a.diff); });
     sec(box, '大きな出来事');
     var g2 = grp(box);
     if (!s.events.length) row(g2, { label: 'ありません' });
-    s.events.forEach(function (e) { textRow(g2, e.when, e.text); });
+    s.events.forEach(function (e) { var tr = textRow(g2, e.when, e.text), tn = W.eventTone(e.type); if (tn) tr.classList.add('ev-' + tn); visEventRow(tr, e, tn); }); // 12-23 段階③ まとまり③④：良い＝金・悪い＝赤の印
     later(box, '銀貨の増え減りは、まだサーバーのまとめに入っていません。', 'あとで');
   }
 
@@ -954,6 +1415,27 @@
     row(g, { label: '修行', value: lists.train.length ? lists.train[lists.train.length - 1].name + (lists.train.length > 1 ? 'ほか' : '') : 'なし', onClick: function () { go('train'); } });
     row(g, { label: '依頼', value: lists.request.length + '件', onClick: function () { go('request'); } });
     if (stv) row(g, { label: '始めたばかりの依頼', pill: String(stv.quests.length), onClick: function () { go('starter'); } });
+    // 12-20 段階③ まとまり①：職業・旅（古い返事には出さない）
+    if (W.hasStage3(o)) {
+      sec(box, '暮らし');
+      var gS3 = grp(box), pq = W.profQuestPending(o);
+      row(gS3, { label: '職業', pill: pq ? '昇格の依頼' : null, value: pq ? null : W.profRowValue(o, s3c().profs), onClick: function () { go('profs'); } });
+      row(gS3, { label: '旅と通行証', value: W.travelRowValue(o), onClick: function () { go('travel'); } });
+    }
+    // 12-23 段階③ まとまり②：市場・トレード（古い返事には出さない）
+    if (W.hasStage3B(o)) {
+      sec(box, '商い');
+      var gS3b = grp(box);
+      row(gS3b, { label: '市場', value: W.marketRowValue(s3c().mkt), onClick: function () { go('market'); } });
+      row(gS3b, { label: 'トレード', pill: W.tradeRowPill(o, s3c().tradesWaiting), onClick: function () { go('trades'); } });
+    }
+    // 12-23 段階③ まとまり③④：勢力・手配書（古い返事には出さない）
+    if (W.hasStage3C(o)) {
+      sec(box, '勢力');
+      var gS3c = grp(box);
+      row(gS3c, { label: '勢力', value: W.factionRowValue(o), onClick: function () { go('factions'); } });
+      row(gS3c, { label: '懸賞金と手配書', value: W.wantedRowValue(o), onClick: function () { go('wanted'); } });
+    }
     sec(box, '留守のあいだ');
     var g2 = grp(box);
     row(g2, { label: '方針', value: W.policyText(E, (o.status && o.status.policy) || ch.policy), onClick: function () { go('policy'); } });
@@ -1008,6 +1490,7 @@
     var first = o.towerFirsts && o.towerFirsts[tid];
     row(g, { label: '最上階の一番乗り', value: first ? (first.display || first.name) : 'まだいない' });
     (o.titles || []).filter(function (t) { return t.towerId === tid; }).forEach(function (t) { row(g, { label: '称号', value: t.name }); });
+    if (W.hasStage3B(o)) { var gTw = grp(box, 'gap'); row(gTw, { label: '塔の争い（7つの塔の持ち主）', onClick: function () { go('towerWar'); } }); } // 12-23 段階③ まとまり②
     later(box, 'ほかの人の最高の階（この塔のいちばん上）は、まだサーバーが返しません。');
   }
   function renderPolicy(box) {
@@ -1059,6 +1542,7 @@
     var g = grp(box);
     row(g, { label: '配偶者', value: sp ? sp.name : 'いない', onClick: function () { go('spouse'); } });
     row(g, { label: '子ども', value: kids.count + '人', onClick: function () { go('kids'); } });
+    if (W.s4 && W.s4.hasStage4(state.open)) row(g, { label: 'アルバム', value: W.s4.familyRowValue(state.open), onClick: function () { go('album'); } }); // 12-24 段階④
     sec(box, '出会い');
     var g2 = grp(box);
     row(g2, { label: '相手募集中の掲示板', value: received ? null : (ch.onBoard ? '載せている' : ''), pill: received ? '申し込み' + received : null, onClick: function () { go('board'); } });
@@ -1248,6 +1732,7 @@
       row(g, { label: n.name + '・' + n.familyName, tall: true,
         sub: n.role + '・' + W.raceNameOf(E, n.race) + '・' + (n.ageBandName || '') + (n.married ? '・結婚している' : ''),
         value: n.rankName + '・好感度' + W.fmtInt(n.affection), onClick: function () { go('npc', n.slot); } });
+      visThumb(g.lastChild, [V ? V.npcKey(n.slot) : null], 'vis-face', true, 0.08); // 12-24 見た目の強化
     });
   }
   var BLOCKER_TEXT = { dead: '亡くなっています', too_young: '16歳になっていません', already_married: '自分が結婚しています',
@@ -1256,6 +1741,7 @@
   function renderNpc(box, slot) {
     var c = state.c, n = c.npcs ? c.npcs.filter(function (x) { return x.slot === slot; })[0] : null;
     if (!n) { note(box, c.npcs ? 'この人は見つかりません。' : '読んでいます…'); return; }
+    visNpcHero(box, n); // 12-24 見た目の強化
     if (n.backstory) note(box, n.backstory);
     var g = grp(box);
     row(g, { label: '役目', value: n.role });
@@ -1352,6 +1838,13 @@
     // 12-20 段階② バッチ3：ギルド（古いサーバーには出さない）
     var gr = W.guildRowValue(o);
     if (gr !== null) row(g, { label: 'ギルド', value: gr, onClick: function () { go('guilds'); } });
+    var gvS3 = W.govRowValue(o); // 12-20 段階③ まとまり①：入っているギルドの治め方
+    if (gvS3 !== null) row(g, { label: 'ギルドの治め方', value: gvS3, onClick: function () { go('guildGov'); } });
+    if (W.hasStage3B(o)) row(g, { label: '競り', value: W.auctionRowValue(s3c().auc), onClick: function () { go('auctions'); } }); // 12-23 段階③ まとまり②
+    if (W.s4 && W.s4.hasStage4(o)) { // 12-24 段階④：ランキング・年代記
+      row(g, { label: 'ランキング', value: W.s4.rankingRowValue(o), onClick: function () { go('rankings'); } });
+      if (W.hasStage3(o)) row(g, { label: '世界の年代記', onClick: function () { go('chronicle'); } });
+    }
     row(g, { label: 'ブロックした人', value: state.c.blocks ? state.c.blocks.length + '人' : '', onClick: function () { go('blocks'); } });
     row(g, { label: 'ログアウト', danger: true, chevron: false, onClick: logout });
   }
@@ -1452,6 +1945,7 @@
     head.appendChild(el('span', 'battle-foe', b.foe));
     head.appendChild(el('span', 'battle-out', b.outcomeText));
     card.appendChild(head);
+    visFoe(card, b); // 12-24 見た目の強化
     if (b.where && b.kind === 'hunt') card.appendChild(el('p', 'battle-where', b.where + (b.raid ? '・襲来の魔物' : '')));
     b.lines.forEach(function (t) { card.appendChild(el('p', 'battle-line', t)); });
     if (b.loot.length) {
@@ -1602,6 +2096,7 @@
     });
     box.appendChild(seg);
     note(box, W.fleeText(d.fleeAt) + '。逃げると瀕死にならず、体調が残りの体力まで下がるだけです。塔の中では逃げません（負けても死なないため）。');
+    if (W.hasStage3C(state.open)) note(box, 'ログアウト中に襲われると、この作戦で戦います。'); // 12-23 段階③ まとまり③④
     var p = padBox(box, 'top-gap');
     p.appendChild(btn('この作戦にする', function () {
       var prm = W.strategyParams(d.style, d.fleeAt);
@@ -1657,7 +2152,10 @@
     row(g4, { label: W.continentNameOf(E, o.character.continent) + 'の店', value: '買う', onClick: function () { go('shop'); } });
     if (gv.strategy) row(g4, { label: '作戦', value: gv.strategy.text, onClick: function () { go('strategy'); } });
     if (gv.recordText) row(g4, { label: '戦いの記録', value: gv.recordText });
-    note(box, '素材の使い道（鍛冶など）は、あとの段階で作ります。');
+    if (W.hasStage3B(o)) { // 12-23 段階③ まとまり②：作る・市場
+      if (W.crafterOf(o)) row(g4, { label: '作る（工房）', value: W.crafterOf(o).profName, onClick: function () { go('craft'); } });
+      row(g4, { label: '市場', value: '売る・買う', onClick: function () { go('market'); } });
+    } else note(box, '素材の使い道（鍛冶など）は、あとの段階で作ります。');
   }
 
   function renderItem(box, uid) {
@@ -1698,12 +2196,15 @@
 
   function loadShop() {
     var cont = state.open.character.continent;
-    act('shop_list', {}, { done: function (r) { state.c.shop = (r.result && r.result.items) || []; state.c.shopFor = cont; } });
+    act('shop_list', {}, { done: function (r) {
+      state.c.shop = (r.result && r.result.items) || []; state.c.shopFor = cont;
+      state.c.shopMult = r.result && typeof r.result.priceMult === 'number' ? r.result.priceMult : null; // 12-20 段階③：値段はもう物価をかけた値
+    } });
   }
   function renderShop(box) {
     var o = state.open, ch = o.character, c = state.c, gv = W.gearView(o, E);
     var top = padBox(box, 'top-gap');
-    top.appendChild(el('p', 'mut', '銀貨 ' + W.fmtInt(ch.money) + (gv ? '・持ち物 ' + gv.bagText : '')));
+    top.appendChild(el('p', 'mut', '銀貨 ' + W.fmtInt(ch.money) + (gv ? '・持ち物 ' + gv.bagText : '') + (typeof c.shopMult === 'number' ? '・' + W.priceText(c.shopMult) : '')));
     if (!c.shop || c.shopFor !== ch.continent) {
       var g0 = grp(box, 'gap');
       row(g0, { label: state.acting ? '品物を読んでいます…' : '品物を読む', disabled: state.acting, onClick: loadShop });
@@ -1736,6 +2237,7 @@
       r.appendChild(btns([b1, b2]));
     });
     note(box, '品質の上限は6です（グラントは武器・防具、シルヴァンは触媒が7まで）。属性つきの品は、この大陸の属性だけです。売るときは値段の3割です。');
+    if (W.hasStage3B(o)) { var gMk = grp(box, 'gap'); row(gMk, { label: '市場へ（ほかの人の品）', onClick: function () { go('market'); } }); } // 12-23 段階③ まとまり②
   }
   function buySheet(it, equip) {
     confirmSheet('「' + it.name + '」を' + (equip ? '買って着ける' : '買う'), '銀貨' + W.fmtInt(it.price) + 'を払います。' + (equip ? '今着けている同じ場所の装備は持ち物に移ります。' : '持ち物に入ります。') +
@@ -2024,6 +2526,7 @@
       plate.appendChild(el('p', 'cover-line', '希少種族' + (ro.theme ? '・' + ro.theme : '') + (ro.ageText ? '・' + ro.ageText : '')));
       plate.appendChild(el('p', 'cover-meta', ro.powerName ? '力「' + ro.powerName + '」' : '希少種族の力'));
       hero.appendChild(plate);
+      visEvoRare(hero); // 12-24 見た目の強化
       box.appendChild(hero);
       infoBox(box, null, [ro.powerText ? '「' + ro.powerName + '」' + ro.powerText : null, W.RARE_NOTE, '答えるまで待ちます（自動では選びません）']);
       var pr = padBox(box, 'stack');
@@ -2061,6 +2564,7 @@
     head.appendChild(el('p', 'pick-info-l', v.form.line));
     if (v.form.kind !== 'base' && v.form.baseRace) head.appendChild(el('p', 'pick-info-l', 'もとの種族：' + v.form.baseRace));
     box.appendChild(head);
+    visEvoNow(head); // 12-24 見た目の強化
     sec(box, '持っている力');
     var gp = grp(box);
     if (!v.powers.length) row(gp, { label: 'ありません' });
@@ -2072,6 +2576,7 @@
     });
     if (v.paths.length) {
       sec(box, '進化の道（2つ）');
+      visEvoPaths(box); // 12-24 見た目の強化
       var gr = grp(box);
       v.paths.forEach(function (p) {
         row(gr, { label: p.name + 'の道', sub: [p.formsText, p.abilitiesText ? '能力 ' + p.abilitiesText : '', p.role].filter(Boolean).join('・'), tall: true, cls: 'wrap',
@@ -2142,6 +2647,10 @@
     if (bv) row(g, { label: '大陸の主', value: bv.present ? bv.name : '留守（' + (bv.yearsLeft === null ? '—' : 'あと' + bv.yearsLeft + '年') + '）', onClick: function () { go('boss'); } });
     if (hv) row(g, { label: '騎士団の腕試し', value: '死なない', onClick: function () { go('spar'); } });
     if (tv) row(g, { label: tv.name, value: tv.canClimb ? (tv.next ? '次は' + tv.next + '階・' + tv.percent + '%' : '最上階') : '今は登れない', onClick: function () { go('tower'); } });
+    if (W.hasStage3B(o)) row(g, { label: '塔の争い', value: W.towerWarRowValue(o, Date.now()), onClick: function () { go('towerWar'); } }); // 12-23 段階③ まとまり②
+    if (W.hasStage3C(o) && W.canRaidOf(o)) row(g, { label: '襲撃', value: '同じ大陸の人', onClick: function () { go('raid'); } }); // 12-23 段階③ まとまり③④
+    if (W.hasStage3D(o) && o.war) row(g, { label: '戦争の様子', value: W.warRowValue(o, Date.now()), onClick: function () { go('war'); } }); // 12-23 段階③ まとまり③④
+    if (W.hasStage3D(o) && o.tournament) row(g, { label: '闘技大会', value: W.tournRowValue(o, Date.now()), onClick: function () { go('tournament'); } }); // 12-23 段階③ まとまり③④
     if (dv) row(g, { label: '決闘', value: dv.todayText || '', onClick: function () { go('duel'); } });
     if (!hv && !bv && !tv && !dv) row(g, { label: '今は戦える場所の情報がありません' });
     if (sv || gv || scv) {
@@ -2149,6 +2658,8 @@
       var g2 = grp(box);
       if (sv) row(g2, { label: '作戦', value: sv.text, onClick: function () { go('strategy'); } });
       if (gv) row(g2, { label: '装備と持ち物', value: '着けている ' + gv.wornCount + '/4・持ち物 ' + gv.bagText, onClick: function () { go('gear'); } });
+      if (W.hasStage3B(o) && W.crafterOf(o)) row(g2, { label: '作る', value: W.crafterOf(o).profName, onClick: function () { go('craft'); } }); // 12-23 段階③ まとまり②
+      if (W.hasStage3C(o)) row(g2, { label: '護衛', value: W.guardRowValue(o, Date.now()), onClick: function () { go('guards'); } }); // 12-23 段階③ まとまり③④
       if (scv) row(g2, { label: '流派と技', value: scv.summary, onClick: function () { go('schools'); } });
       if (scv) row(g2, { label: '師匠と弟子', pill: pills.masters, value: pills.masters ? null : (scv.hasMaster.martial || scv.hasMaster.magic ? '師匠あり' : ''), onClick: function () { go('masters'); } });
     }
@@ -2156,6 +2667,7 @@
       sec(box, '記録');
       var g3 = grp(box);
       row(g3, { label: '決闘の記録', value: dv.recordText, onClick: function () { go('duelHistory'); } });
+      if (W.hasStage3C(o)) row(g3, { label: '襲撃などの記録', onClick: function () { go('raidHistory'); } }); // 12-23 段階③ まとまり③④
     }
     if (!sm.stage2) later(box, '狩り・大陸の主・決闘・装備・流派は、段階②のサーバーで使えるようになります。');
   }
@@ -2386,14 +2898,17 @@
         });
       });
       lb.classList.add('danger');
+      if (W.govRowValue(state.open) !== null) act1.appendChild(miniBtn('治め方', function () { go('guildGov'); })); // 12-20 段階③
       act1.appendChild(lb);
       now.appendChild(act1);
     }
+    if (W.hasStage3B(state.open)) { var gAu = grp(box, 'gap'); row(gAu, { label: '競り（ギルドの買収）', value: W.auctionRowValue(s3c().auc), onClick: function () { go('auctions'); } }); } // 12-23 段階③ まとまり②
     sec(box, '7つのギルド');
     gv.guilds.forEach(function (g) {
       var card = el('div', 'pick-info guild-card' + (g.mine ? ' mine' : ''));
       var head = el('div', 'school-head');
       head.appendChild(el('span', 'school-name', g.fullName));
+      visThumb(head, ['guild:' + g.id], 'vis-emb', true, 0.5); // 12-24 見た目の強化
       if (g.mine) head.appendChild(el('span', 'school-stage', '入っている'));
       card.appendChild(head);
       card.appendChild(el('p', 'pick-info-l', '◆ ' + g.continentName + '・' + g.elementName + 'の属性'));
@@ -2410,6 +2925,7 @@
         }, g.action === 'join');
         b.disabled = state.acting || (state.open.character && state.open.character.alive === false);
         a.appendChild(b);
+        if (W.hasStage3C(state.open)) a.appendChild(miniBtn('挑む', function () { go('seize', g.id); })); // 12-23 段階③ まとまり③④：戦いでギルドを奪う
         card.appendChild(a);
       }
       box.appendChild(card);
@@ -2417,6 +2933,1744 @@
     infoBox(box, 'ギルドの決まり', gv.notes);
   }
 
+  /* ---------- 12-20 段階③ まとまり①：職業・旅（港と通行証）・世界情勢の地図・年代記・この大陸の目標・ギルドの治め方・税と物価 ----------
+   * どれも重い操作（キャラを今まで進める）なので act() で呼び、返事の result を state.c.s3 にしまう。値はすべてサーバーの返事。
+   * 古いサーバー（prof・travel などがない返事）には、行を出さない（W.hasStage3）。
+   */
+  function s3c() { if (!state.c.s3) state.c.s3 = {}; return state.c.s3; }
+  function s3Err(e) { s3NotAvail(e); return e instanceof ApiErr ? W.s3ErrorMessage(e.code, e.message, e.status) : errText(e); } // 12-23 段階③ まとまり③④：not_available ならボタンを消す
+  function s3Load(action, params, key, pick) {
+    s3c()[key + 'Err'] = null;
+    return act(action, params || {}, {
+      done: function (r) { var c = s3c(); c[key] = pick ? pick(r.result, c[key]) : r.result; c[key + 'Err'] = null; },
+      fail: function (e) { s3c()[key + 'Err'] = s3Err(e); }
+    });
+  }
+  // 操作（okText(result) を知らせに出す。after(result) で手元の写しを直す）
+  function s3Do(action, params, okText, after) {
+    return act(action, params || {}, {
+      done: function (r) { var res = r.result || {}; if (after) after(res); var t = okText ? okText(res) : null; if (t) toast(t); },
+      fail: function (e) { toast(s3Err(e), 'error'); }
+    });
+  }
+  function s3Missing(box, key, action, label, params) {
+    var c = s3c();
+    if (c[key + 'Err']) note(box, c[key + 'Err']).classList.add('warn');
+    var g = grp(box, 'gap');
+    row(g, { label: state.acting ? '読み込み中…' : label, disabled: state.acting, onClick: function () { s3Load(action, params || {}, key); } });
+  }
+  function s3Enter(page) {
+    var c = s3c();
+    if (page === 'profs') s3Load('prof_list', {}, 'profs');
+    if (page === 'travel') s3Load('travel_status', {}, 'travel');
+    if (page === 'worldMap') s3Load('world_map', {}, 'wmap');
+    if (page === 'worldGoal') s3Load('world_goal', {}, 'goal');
+    if (page === 'chronicle') { // 12-24 段階④：一番乗りの一覧（firsts）・続きがあるか（hasMore）も受け取る
+      c.chronDone = false; c.chronTie = false;
+      s3Load('chronicle_list', W.s4 ? { includeOpen: true } : {}, 'chron', function (res) {
+        c.chron4 = !!(W.s4 && W.s4.isChronicle4(res)); if (res && Array.isArray(res.firsts)) c.chronFirsts = res.firsts; if (res && res.hasMore === false) c.chronDone = true;
+        return W.mergeChronicle([], res && res.entries);
+      });
+    }
+    if (page === 'guildGov') s3Load('guild_gov', {}, 'gov');
+    if (page === 'tax') s3Load('tax_preview', {}, 'tax');
+  }
+  function meterEl(ratio, cls) {
+    var m = el('span', 'meter' + (cls ? ' ' + cls : '')), f = el('span');
+    f.style.width = Math.round(Math.max(0, Math.min(1, ratio || 0)) * 100) + '%';
+    m.appendChild(f);
+    return m;
+  }
+  // 入力1つのシート（名前#番号など）。run(value) が false を返したら閉じない
+  function inputSheet(o) {
+    openSheet({ title: o.title, text: o.text, options: [], note: o.note || '' });
+    var box = $('sheet-opts'), input = el('input', 'in');
+    input.type = 'text'; input.autocomplete = 'off'; input.placeholder = o.placeholder || ''; input.setAttribute('aria-label', o.label || o.title);
+    var ok = el('button', 'btn pri', o.okLabel || '決める');
+    ok.type = 'button';
+    ok.addEventListener('click', function () { var err = o.run(input.value); if (err) { $('sheet-note').textContent = err; return; } closeSheet(); });
+    box.insertBefore(ok, box.firstChild);
+    box.insertBefore(input, ok);
+    (o.extra || []).forEach(function (x) {
+      var b = el('button', 'btn', x.label);
+      b.type = 'button';
+      b.addEventListener('click', function () { closeSheet(); x.run(); });
+      box.insertBefore(b, ok.nextSibling);
+    });
+  }
+
+  /* ---- 職業 ---- */
+  function profTake(p, slot, v) {
+    var cur = slot === 'main' ? v.main : v.side;
+    var run = function () {
+      s3Do('prof_take', { profId: p.id, slot: slot }, function (r) { return r.message ? String(r.message) : p.name + 'を' + (slot === 'main' ? '本業' : '副業') + 'にしました'; },
+        function (r) { if (r.prof) s3c().profs = r.prof; });
+    };
+    if (cur && cur !== p.id) confirmSheet(p.name + 'を' + (slot === 'main' ? '本業' : '副業') + 'にする', '今の' + (slot === 'main' ? '本業（' + v.mainText : '副業（' + v.sideText) + '）から乗り換えます。前の職業の階級は残ります。', '乗り換える', run);
+    else run();
+  }
+  function profQuestAnswer(accept) {
+    s3Do('prof_quest', { accept: accept }, function (r) { return r.result && r.result.text ? String(r.result.text) : (accept ? '昇格の依頼を受けました' : '昇格の依頼を見送りました'); },
+      function (r) { if (r.prof) s3c().profs = r.prof; });
+  }
+  function renderProfs(box) {
+    var o = state.open, v = W.professionsView(s3c().profs, o, E);
+    if (!v) { s3Missing(box, 'profs', 'prof_list', '職業の一覧を読む'); return; }
+    var info = infoBox(box, '自分の職業', ['本業 ' + v.mainText, '副業 ' + v.sideText, v.traitText ? '性質 ' + v.traitText : null], 'school-now');
+    if (v.hasAny) {
+      var a0 = el('div', 'school-act s3-act');
+      a0.appendChild(miniBtn('本業と副業を入れ替える', function () {
+        s3Do('prof_swap', {}, function () { return '本業と副業を入れ替えました'; }, function (r) { if (r.prof) s3c().profs = r.prof; });
+      }));
+      info.appendChild(a0);
+    }
+    if (v.offer) {
+      var q = infoBox(box, '昇格の依頼が来ています', [v.offer.title, v.offer.text, v.offer.leftText ? '答えないと あと' + v.offer.leftText + 'で自動で受けます' : null], 'prof-offer');
+      var qa = el('div', 'school-act s3-act');
+      qa.appendChild(miniBtn('見送る', function () { profQuestAnswer(false); }));
+      qa.appendChild(miniBtn('受ける', function () { profQuestAnswer(true); }, true));
+      q.appendChild(qa);
+    }
+    v.groups.forEach(function (g) {
+      sec(box, g.name);
+      g.items.forEach(function (p) {
+        var card = el('div', 'pick-info prof-card' + (p.slot ? ' mine' : '') + (p.canJoin || p.slot ? '' : ' off'));
+        var head = el('div', 'school-head');
+        head.appendChild(el('span', 'school-name', p.name));
+        head.appendChild(el('span', 'school-stage', p.slotName ? p.slotName + '・' + p.rankText : p.rankText));
+        card.appendChild(head);
+        card.appendChild(el('p', 'pick-info-l', '◆ 能力 ' + (p.abilitiesText || '—')));
+        if (p.marks.length) {
+          var mk = el('p', 'prof-marks');
+          p.marks.forEach(function (m) { mk.appendChild(el('span', 'pill plain', m)); });
+          card.appendChild(mk);
+        }
+        if (p.rank > 0) { var bar = meterEl(p.expRatio, 'school-bar'); card.appendChild(bar); }
+        if (p.nextText) card.appendChild(el('p', 'pick-info-l', '◆ ' + p.nextText));
+        if (p.carryText) card.appendChild(el('p', 'pick-info-l', '◆ ' + p.carryText));
+        if (p.whyText && !p.slot) card.appendChild(el('p', 'pick-info-l warn', '◆ ' + p.whyText));
+        var act1 = el('div', 'school-act s3-act');
+        if (p.slot) {
+          var lb = miniBtn('やめる', function () {
+            confirmSheet(p.name + 'をやめる', 'やめても階級は残ります。また就けばそこから続きます。', 'やめる', function () {
+              s3Do('prof_leave', { slot: p.slot }, function (r) { return r.message ? String(r.message) : p.name + 'をやめました'; }, function (r) { if (r.prof) s3c().profs = r.prof; });
+            });
+          });
+          lb.classList.add('danger');
+          act1.appendChild(lb);
+        } else {
+          var b1 = miniBtn('副業にする', function () { profTake(p, 'side', v); });
+          var b2 = miniBtn('本業にする', function () { profTake(p, 'main', v); }, true);
+          b1.disabled = b2.disabled = state.acting || !p.canJoin;
+          act1.appendChild(b1); act1.appendChild(b2);
+        }
+        card.appendChild(act1);
+        box.appendChild(card);
+      });
+    });
+    infoBox(box, '職業の決まり', v.notes);
+  }
+
+  /* ---- 旅（港と通行証） ---- */
+  function passportAct(action, label) {
+    s3Do(action, {}, function (r) { return r.message ? String(r.message) : label; }, function (r) { if (r.travel) s3c().travel = r.travel; });
+  }
+  function doTravel(d, useFree) {
+    s3Do('travel', W.travelParams(d.continent, useFree), function (r) { return W.travelDoneText(r, E); }, function () { s3c().travel = null; })
+      .then(function (r) { if (r && W.uiCurrent(state.ui) && W.uiCurrent(state.ui).page === 'travel') s3Load('travel_status', {}, 'travel'); });
+  }
+  function travelSheet(d, v) {
+    var opts = [];
+    if (v.freeMoveLeft) opts.push({ label: '無料で移る', primary: true, run: function () { doTravel(d, undefined); } });
+    if (v.valid) opts.push({ label: v.freeMoveLeft ? '通行証で移る（無料の移動は残す）' : '移る', primary: !v.freeMoveLeft, run: function () { doTravel(d, v.freeMoveLeft ? false : undefined); } });
+    if (!opts.length) opts.push({ label: '移る', primary: true, run: function () { doTravel(d, undefined); } });
+    openSheet({ title: d.name + 'へ移る', text: W.travelConfirmText(d, v.freeMoveLeft), options: opts,
+      note: v.freeMoveLeft && v.valid ? '通行証で移ると、通行料' + (d.tollText || '') + 'を払います' : '' });
+  }
+  function renderTravel(box) {
+    var ch = state.open.character, v = W.travelView(s3c().travel, ch, E);
+    if (!v) { s3Missing(box, 'travel', 'travel_status', '旅の様子を読む'); return; }
+    var top = padBox(box, 'top-gap');
+    top.appendChild(el('p', 'mut', '今いる所 ' + v.hereText + '・銀貨 ' + W.fmtInt(ch.money)));
+    var info = infoBox(box, '通行証：' + v.passportText, v.lines);
+    var a = el('div', 'school-act s3-act');
+    if (v.canIssue) a.appendChild(miniBtn('通行証をもらう' + (v.issueFee !== null ? '（銀貨' + W.fmtInt(v.issueFee) + '）' : ''), function () {
+      confirmSheet('通行証をもらう', v.issueFee !== null ? '銀貨' + W.fmtInt(v.issueFee) + 'を払います。' : '', 'もらう', function () { passportAct('passport_issue', '通行証が出ました'); });
+    }, true));
+    if (v.canRenew) a.appendChild(miniBtn('更新する' + (v.renewFee !== null ? '（銀貨' + W.fmtInt(v.renewFee) + '）' : ''), function () {
+      confirmSheet('通行証を更新する', v.renewFee !== null ? '銀貨' + W.fmtInt(v.renewFee) + 'を払います。' : '', '更新する', function () { passportAct('passport_renew', '通行証を更新しました'); });
+    }, true));
+    if (a.firstChild) info.appendChild(a);
+    if (v.freeMoveLeft) note(box, '最初の人生だけ、1回は通行証なし・無料で移れます。');
+    sec(box, '行き先（港と関所）');
+    var g = grp(box);
+    v.dests.forEach(function (d) {
+      if (d.here) { row(g, { label: d.name, sub: d.portName || ' ', tall: true, value: '今ここ' }); return; }
+      row(g, { label: d.name, sub: [d.portName || null, d.tollText ? '通行料 ' + d.tollText : null, d.payToText].filter(Boolean).join('・') || ' ', tall: true,
+        disabled: state.acting, onClick: function () { travelSheet(d, v); } });
+    });
+    infoBox(box, '移動の決まり', v.notes);
+  }
+
+  /* ---- 世界情勢の地図・年代記・この大陸の目標 ---- */
+  function renderWorldMap(box) {
+    var o = state.open, v = W.worldMapView(s3c().wmap, o, E, Date.now());
+    if (!v) { s3Missing(box, 'wmap', 'world_map', '世界情勢の地図を読む'); return; }
+    if (v.demon) {
+      var top = padBox(box, 'top-gap');
+      top.appendChild(el('p', 'mut', v.demon.text));
+      top.appendChild(meterEl(v.demon.ratio, 'demon'));
+      top.appendChild(el('p', 'mut small demon-note', v.demonNote));
+    }
+    if (v.warText) note(box, v.warText).classList.add('warn');
+    visWorldMap(box); // 12-24 見た目の強化
+    var grid = el('div', 'wmap');
+    v.continents.forEach(function (c) {
+      var t = el('div', 'wmap-tile ' + c.stageCls + (c.mine ? ' mine' : ''));
+      var head = el('div', 'wmap-head');
+      head.appendChild(el('span', 'wmap-name', c.name));
+      head.appendChild(el('span', 'pill wmap-stage' + (c.tone ? ' ' + c.tone : ''), c.stageName));
+      t.appendChild(head);
+      t.appendChild(el('p', 'wmap-ev' + (c.hasEvent ? ' on' : ''), c.eventText));
+      if (c.goalRatio !== null) { t.appendChild(meterEl(c.goalRatio, 'wmap-goal')); t.appendChild(el('p', 'wmap-sub', c.goalText)); }
+      var sub = [c.mine ? '今いる大陸' : null, c.residentsText ? '居る人 ' + c.residentsText : null].filter(Boolean).join('・');
+      if (sub) t.appendChild(el('p', 'wmap-sub', sub));
+      if (c.priceText) t.appendChild(el('p', 'wmap-sub', c.priceText));
+      grid.appendChild(t);
+    });
+    box.appendChild(grid);
+    var g = grp(box, 'gap');
+    row(g, { label: 'この大陸の目標と寄付', onClick: function () { go('worldGoal'); } });
+    row(g, { label: '年代記', onClick: function () { go('chronicle'); } });
+    row(g, { label: '税と物価', onClick: function () { go('tax'); } });
+    infoBox(box, '情勢の効き目', v.notes);
+  }
+  function renderWorldGoal(box) {
+    var o = state.open, ch = o.character, v = W.worldGoalView(s3c().goal, E, Date.now());
+    if (!v) { s3Missing(box, 'goal', 'world_goal', 'この大陸の目標を読む'); return; }
+    infoBox(box, v.continentName + (v.stageName ? '・' + v.stageName : ''), [v.eventText || '今は目立った出来事がありません', v.goal ? v.goal.text : null]);
+    if (v.goal) { var p = padBox(box); p.appendChild(meterEl(v.goal.ratio, 'wmap-goal')); }
+    if (v.requests.length) {
+      sec(box, '出来事の依頼');
+      var g = grp(box);
+      v.requests.forEach(function (r) { row(g, { label: r }); });
+      note(box, '依頼や魔物退治、寄付が、大陸のみんなの目標の点になります。');
+    }
+    sec(box, '寄付する');
+    var pad = padBox(box);
+    pad.appendChild(el('p', 'mut', '手持ち 銀貨' + W.fmtInt(ch.money) + '。寄付は大陸の金庫に入り、目標の点になります。'));
+    var form = el('form', 'row-form'), input = el('input', 'in');
+    input.type = 'text'; input.inputMode = 'numeric'; input.id = 'donate-amount'; input.autocomplete = 'off'; input.placeholder = '銀貨の額'; input.setAttribute('aria-label', '寄付する銀貨の額');
+    var b = miniBtn('寄付する', function () {}, true);
+    b.type = 'submit';
+    form.appendChild(input); form.appendChild(b);
+    form.addEventListener('submit', function (ev) {
+      ev.preventDefault();
+      var d = W.donateParams(input.value, ch.money);
+      if (!d.ok) { toast(d.error, 'error'); return; }
+      confirmSheet('銀貨' + W.fmtInt(d.amount) + 'を寄付する', W.continentNameOf(E, ch.continent) + 'に寄付します。寄付した銀貨は戻りません。', '寄付する', function () {
+        s3Do('world_donate', { amount: d.amount }, function (r) { return W.donateDoneText(r); })
+          .then(function (r) { if (r && W.uiCurrent(state.ui) && W.uiCurrent(state.ui).page === 'worldGoal') s3Load('world_goal', {}, 'goal'); });
+      });
+    });
+    pad.appendChild(form);
+  }
+  function renderChronicle(box) {
+    var c = s3c();
+    if (!c.chron) { s3Missing(box, 'chron', 'chronicle_list', '年代記を読む'); return; }
+    if (c.chronErr) note(box, c.chronErr).classList.add('warn');
+    if (W.s4 && c.chron4) renderChronicle4(box, c); // 12-24 段階④：一番乗り・ランキングの行と切り替え（前の分は beforeMs で読む）
+    else {
+      var v = W.chronicleView(c.chron, state.open.calendar, 540);
+      if (!v.items.length) { note(box, 'まだ年代記はありません。'); return; }
+      var g = grp(box, 'gap');
+      v.items.forEach(function (it) { textRow(g, it.when, it.text); });
+    }
+    if (!c.chronDone && c.chron.length) {
+      var g2 = grp(box, 'gap');
+      row(g2, { label: state.acting ? '読み込み中…' : '前の分を読む', disabled: state.acting, onClick: function () { chronOlder(); } });
+    }
+    note(box, '年代記は世界のみんなで同じです（大きな出来事・情勢の変わり目・戦争・目標の達成' + (c.chron4 ? '・一番乗り・ランキングの1位' : '') + '）。');
+  }
+
+  /* ---- ギルドの治め方 ---- */
+  function govAct(action, params, okText) {
+    return s3Do(action, params, okText, function (r) { if (r.gov) s3c().gov = r.gov; });
+  }
+  function appointSheet(r) {
+    inputSheet({ title: r.name + 'を指名', text: '同じギルドの人を「名前#番号」で入れてください。役職は1人1つです。', placeholder: '名前#1234', okLabel: '指名する',
+      run: function (val) {
+        var p = W.appointParams(r.slot, val);
+        if (!p.ok) return p.error;
+        govAct('guild_appoint', p.params, function () { return p.params.target + 'を' + r.name + 'に指名しました'; });
+        return null;
+      },
+      extra: r.holder ? [{ label: '空きにする', run: function () { govAct('guild_appoint', { slot: r.slot, target: null }, function () { return r.name + 'を空きにしました'; }); } }] : [] });
+  }
+  function policySheet(p) {
+    openSheet({ title: '方針：' + p.name, text: '今は「' + p.valueName + '」です。', options: p.options.map(function (op) {
+      return { label: op.label, primary: op.value === p.value, run: function () {
+        if (op.value === p.value) return;
+        govAct('guild_policy', { area: p.area, value: op.value }, function () { return p.name + 'の方針を「' + op.label + '」にしました'; });
+      } };
+    }) });
+  }
+  function renderGuildGov(box) {
+    var c = s3c(), v = W.govView(c.gov, E, Date.now());
+    if (!v) { s3Missing(box, 'gov', 'guild_gov', 'ギルドの治め方を読む'); return; }
+    if (c.govErr) note(box, c.govErr).classList.add('warn');
+    var info = infoBox(box, v.guildName, ['持ち主 ' + v.ownerText, '自分の役職 ' + v.mySlotText, 'ギルド資産 ' + v.assetsText, '職業の納めの率 ' + v.duesText,
+      v.towersText ? '持っている塔 ' + v.towersText : null, v.auctionText, v.contribText !== null ? '自分の貢献 ' + v.contribText : null]);
+    if (v.perms.resign) {
+      var a = el('div', 'school-act s3-act'), rb = miniBtn('役職をやめる', function () {
+        confirmSheet(v.mySlotText + 'をやめる', '役職をやめます。また指名されれば戻れます。', 'やめる', function () { govAct('guild_resign', {}, function () { return '役職をやめました'; }); });
+      });
+      rb.classList.add('danger');
+      a.appendChild(rb); info.appendChild(a);
+    }
+    sec(box, '役職');
+    var g = grp(box);
+    v.roles.forEach(function (r) {
+      row(g, { label: r.name, value: r.holderText + (r.mine ? '（自分）' : ''), disabled: state.acting, onClick: v.perms.appoint ? function () { appointSheet(r); } : null });
+    });
+    if (v.perms.appoint) note(box, '役職を押すと指名・空きにできます（ギルド長だけ）。');
+    sec(box, '方針');
+    var g2 = grp(box);
+    v.policies.forEach(function (p) {
+      row(g2, { label: p.name, value: p.valueName, disabled: state.acting, onClick: p.canEdit ? function () { policySheet(p); } : null });
+    });
+    if (v.week) {
+      sec(box, '今週の資産の出入り');
+      var g3 = grp(box);
+      row(g3, { label: '入る', value: v.week.inText, valueCls: 'good' });
+      v.week.inLines.forEach(function (x) { row(g3, { label: '　' + x.name, value: x.value }); });
+      row(g3, { label: '出る', value: v.week.outText, valueCls: 'bad' });
+      v.week.outLines.forEach(function (x) { row(g3, { label: '　' + x.name, value: x.value }); });
+      row(g3, { label: '差し引き', value: v.week.netText });
+    }
+    sec(box, '承認待ちの申し出');
+    var g4 = grp(box);
+    if (!v.proposals.length) row(g4, { label: 'ありません' });
+    v.proposals.forEach(function (p) {
+      var r = row(g4, { label: p.title, sub: p.sub || ' ', tall: true, cls: 'wrap' });
+      if (p.canApprove) {
+        var ab = miniBtn('承認する', function () {
+          govAct('guild_approve', { proposalId: p.id }, function (res) { return res.passed ? '承認が集まり、通りました' : '承認しました'; });
+        }, true);
+        r.appendChild(btns([ab]));
+      } else if (p.approved) r.appendChild(el('span', 'v', '承認ずみ'));
+    });
+    if (v.perms.propose) renderGovPropose(box, v);
+    if (v.perms.kick) {
+      sec(box, 'メンバーを外す');
+      var pk = padBox(box), fk = el('form', 'row-form'), ik = el('input', 'in');
+      ik.type = 'text'; ik.autocomplete = 'off'; ik.placeholder = '名前#1234'; ik.id = 'gov-kick'; ik.setAttribute('aria-label', '外す人');
+      var kb = miniBtn('外す', function () {}); kb.type = 'submit'; kb.classList.add('danger');
+      fk.appendChild(ik); fk.appendChild(kb);
+      fk.addEventListener('submit', function (ev) {
+        ev.preventDefault();
+        var t = W.parseFriendDisplay(ik.value);
+        if (!t.ok) { toast(t.error, 'error'); return; }
+        confirmSheet(t.display + 'を外す', 'この人をギルドから外します。役職の人は先に承認で解除が要ります。', '外す', function () {
+          govAct('guild_kick', { target: t.display }, function (r) { return (r.kicked || t.display) + 'をギルドから外しました'; });
+        });
+      });
+      pk.appendChild(fk);
+    }
+    if (v.log.length) {
+      sec(box, 'ギルドの記録');
+      var g5 = grp(box);
+      v.log.forEach(function (x) { textRow(g5, x.when, x.text); });
+    }
+    infoBox(box, 'ギルドの治め方の決まり', v.notes);
+  }
+  function renderGovPropose(box, v) {
+    var c = s3c();
+    if (!c.propKind) c.propKind = v.forms[0].kind;
+    var f = v.forms.filter(function (x) { return x.kind === c.propKind; })[0] || v.forms[0];
+    sec(box, '申し出る（承認が要る）');
+    box.appendChild(segButtons('gov-seg', v.forms, function (x) { return x.kind === f.kind; }, function (x) { c.propKind = x.kind; renderScroll(); }));
+    var pad = padBox(box), form = el('form', 'row-form gov-form');
+    var mk = function (id, ph, label) {
+      var i = el('input', 'in'); i.type = 'text'; i.autocomplete = 'off'; i.id = id; i.placeholder = ph; i.setAttribute('aria-label', label);
+      if (f.unit !== 'target') i.inputMode = 'decimal';
+      form.appendChild(i); return i;
+    };
+    var i1 = mk('gov-prop-1', f.unit === 'target' ? '名前#1234' : (f.unit === 'silver' ? '銀貨' : (f.unit === 'tax' ? 'プレイヤー ％' : '％')), f.label);
+    var i2 = f.unit === 'tax' ? mk('gov-prop-2', 'ギルド ％', 'ギルドの税率') : null;
+    var b = miniBtn('申し出る', function () {}, true); b.type = 'submit';
+    form.appendChild(b);
+    form.addEventListener('submit', function (ev) {
+      ev.preventDefault();
+      var pp = W.proposeParams(f.kind, { value: i1.value, value2: i2 ? i2.value : '' });
+      if (!pp.ok) { toast(pp.error, 'error'); return; }
+      var what = f.label + '：' + W.proposalPayloadText(f.kind, pp.params.payload);
+      confirmSheet('申し出る', what + '。役職の人の承認が集まると通ります。', '申し出る', function () {
+        govAct('guild_propose', pp.params, function (r) { return r.passed ? '申し出が通りました' : '申し出ました（承認待ち）'; });
+      });
+    });
+    pad.appendChild(el('p', 'mut', f.label + (f.unit === 'percent' || f.unit === 'tax' ? '（％で入れる）' : (f.unit === 'silver' ? '（銀貨）' : '（名前#番号）'))));
+    pad.appendChild(form);
+    note(box, '決められる範囲の外だと、サーバーが範囲を知らせます。');
+  }
+
+  /* ---- 税と物価 ---- */
+  function renderTax(box) {
+    var o = state.open, v = W.taxView(s3c().tax, o, E, Date.now());
+    if (!v) { s3Missing(box, 'tax', 'tax_preview', '税の見込みを読む'); return; }
+    sec(box, '税（' + v.continentName + '）');
+    var g = grp(box);
+    v.lines.forEach(function (x) { row(g, { label: x.label, value: x.value }); });
+    if (v.exemptText) note(box, v.exemptText);
+    note(box, v.allowanceNote);
+    if (v.priceLines.length) {
+      sec(box, '物価と報酬の倍率（' + v.continentName + '）');
+      var g2 = grp(box);
+      v.priceLines.forEach(function (x) { row(g2, { label: x.label, value: x.value }); });
+    }
+    var g3 = grp(box, 'gap');
+    row(g3, { label: '大陸ごとの物価（世界情勢の地図）', onClick: function () { go('worldMap'); } });
+    infoBox(box, '税と物価の決まり', v.notes);
+  }
+  /* ---------- 段階③ まとまり① ここまで ---------- */
+  /* ---------- 12-23 段階③ まとまり②：塔の争い・競り・作る（職人）・市場と店・トレード ----------
+   * どれも重い操作（キャラを今まで進める）なので act() で呼び、返事の result を state.c.s3 にしまう。値はすべてサーバーの返事。
+   * 古いサーバー（towerWar がない返事）には、行を出さない（W.hasStage3B）。
+   */
+  function s3bErr(area, e) { s3NotAvail(e); return e instanceof ApiErr ? W.s3ErrorMessage(e.code, e.message, e.status, area) : errText(e); } // 12-23 段階③ まとまり③④
+  function s3bLoad(action, params, key, area, pick) {
+    s3c()[key + 'Err'] = null;
+    return act(action, params || {}, {
+      done: function (r) { var c = s3c(); c[key] = pick ? pick(r.result, c[key]) : r.result; c[key + 'Err'] = null; },
+      fail: function (e) { s3c()[key + 'Err'] = s3bErr(area, e); }
+    });
+  }
+  function s3bDo(action, params, area, okText, after) {
+    return act(action, params || {}, {
+      done: function (r) { var res = r.result || {}; if (after) after(res); var t = okText ? okText(res) : null; if (t) toast(t); },
+      fail: function (e) { toast(s3bErr(area, e), 'error'); }
+    });
+  }
+  function s3bMissing(box, key, action, label, area, params) {
+    var c = s3c();
+    if (c[key + 'Err']) note(box, c[key + 'Err']).classList.add('warn');
+    var g = grp(box, 'gap');
+    row(g, { label: state.acting ? '読み込み中…' : label, disabled: state.acting, onClick: function () { s3bLoad(action, params || {}, key, area); } });
+  }
+  function onPage(page) { var cur = W.uiCurrent(state.ui); return !!cur && cur.page === page; }
+  // 返事のたびに：届いているトレードの数・受け取り待ちの知らせ
+  function s3bApply(r) {
+    if (!r || !state.c) return;
+    if (typeof r.tradesWaiting === 'number') s3c().tradesWaiting = r.tradesWaiting;
+    if (r.payoutsClaimed) state.payoutNote = W.payoutsText(r.payoutsClaimed);
+  }
+  function s3bPayoutToast(merge) {
+    var t = state.payoutNote;
+    if (!t) return;
+    state.payoutNote = null;
+    var n = $('notice'), cur = merge && !n.hidden && noticeKind === 'ok' ? n.textContent : '';
+    toast(cur ? cur + '。' + t : t);
+  }
+  function s3bEnter(page) {
+    var c = s3c();
+    if (page === 'towerWar') s3bLoad('tower_war', {}, 'tw', 'tower');
+    if (page === 'auctions') s3bLoad('auction_list', {}, 'auc', 'auction');
+    if (page === 'craft') { c.craftPlan = null; c.craftPlanErr = null; s3bLoad('materials', {}, 'mats', 'craft').then(function (r) { if (r && onPage('craft')) craftReplan(); }); }
+    if (page === 'market') s3bLoad('market_browse', {}, 'mkt', 'market');
+    if (page === 'marketList') { c.mlSel = null; if (!c.mkt) s3bLoad('market_browse', {}, 'mkt', 'market'); }
+    if (page === 'trades') s3bLoad('trade_list', {}, 'trades', 'trade');
+  }
+  function cardEl(box, head, pillText, cls) {
+    var card = el('div', 'pick-info s3b-card' + (cls ? ' ' + cls : ''));
+    var h = el('div', 'school-head');
+    h.appendChild(el('span', 'school-name', head));
+    if (pillText) h.appendChild(el('span', 'school-stage', pillText));
+    card.appendChild(h);
+    box.appendChild(card);
+    return card;
+  }
+  function cardLine(card, text, cls) { if (text) card.appendChild(el('p', 'pick-info-l' + (cls ? ' ' + cls : ''), '◆ ' + text)); }
+  function moneyNow() { var ch = state.open && state.open.character; return ch && typeof ch.money === 'number' ? ch.money : 0; }
+  // 銀貨の額を入れる行（id・ボタンの文字・送るとき）
+  function amountForm(parent, id, ph, label, btnLabel, onAmount) {
+    var form = el('form', 'row-form'), input = el('input', 'in');
+    input.type = 'text'; input.inputMode = 'numeric'; input.id = id; input.autocomplete = 'off'; input.placeholder = ph; input.setAttribute('aria-label', label);
+    var b = miniBtn(btnLabel, function () {}, true);
+    b.type = 'submit';
+    form.appendChild(input); form.appendChild(b);
+    form.addEventListener('submit', function (ev) { ev.preventDefault(); onAmount(input.value); });
+    parent.appendChild(form);
+    return form;
+  }
+
+  /* ---- 塔の争い ---- */
+  function twReload() { if (onPage('towerWar')) s3bLoad('tower_war', {}, 'tw', 'tower'); }
+  function towerEventSheet(v) {
+    var pickEvent = function (t) {
+      openSheet({ title: t.name + 'の塔で良い出来事を起こす', text: '今の期間に1回だけ。その大陸に良い出来事が始まります。', options: v.events.map(function (e) {
+        return { label: e.name + (e.sizeName ? '（' + e.sizeName + '）' : ''), run: function () {
+          confirmSheet(e.name + 'を起こす', t.name + 'で「' + e.name + '」を起こします。今の期間はもう起こせなくなります。', '起こす', function () {
+            s3bDo('tower_event', { eventId: e.id, continent: t.continent }, 'tower', W.towerEventDoneText).then(function (r) { if (r) twReload(); });
+          });
+        } };
+      }) });
+    };
+    if (v.eventTowers.length === 1) { pickEvent(v.eventTowers[0]); return; }
+    openSheet({ title: 'どの塔で起こすか', text: '', options: v.eventTowers.map(function (t) { return { label: t.name + 'の塔', run: function () { pickEvent(t); } }; }) });
+  }
+  function renderTowerWar(box) {
+    var o = state.open, c = s3c(), v = W.towerWarView(c.tw, o, E, Date.now());
+    if (!v) { s3bMissing(box, 'tw', 'tower_war', '塔の争いを読む', 'tower'); return; }
+    if (c.twErr) note(box, c.twErr).classList.add('warn');
+    var info = infoBox(box, v.myGuildText, [v.periodText, v.targetText ? 'ねらう塔 ' + v.targetText : null].concat(v.perkLines), 'school-now');
+    var a = el('div', 'school-act s3-act');
+    if (v.canSetTarget) a.appendChild(miniBtn('ねらう塔を決める', function () {
+      openSheet({ title: 'ねらう塔', text: 'ギルドの人の点（ログアウト中も）が、この塔に集まります。', options: v.targetOptions.map(function (t) {
+        return { label: t.label, primary: t.continent === v.myTarget, run: function () {
+          if (t.continent === v.myTarget) return;
+          s3bDo('tower_target', { continent: t.continent }, 'tower', function () { return 'ねらう塔を「' + t.label + '」にしました'; },
+            function (r) { if (r.gov) c.gov = r.gov; }).then(function (r) { if (r) twReload(); });
+        } };
+      }) });
+    }));
+    if (v.eventTowers.length && v.events.length) a.appendChild(miniBtn('良い出来事を起こす', function () { towerEventSheet(v); }, true));
+    if (a.firstChild) info.appendChild(a);
+    if (v.canDonate) {
+      sec(box, '寄付（塔の点になる）');
+      var pad = padBox(box);
+      pad.appendChild(el('p', 'mut', '手持ち 銀貨' + W.fmtInt(moneyNow()) + '。' + v.donateNote + '。'));
+      amountForm(pad, 'tw-donate', '銀貨の額', '寄付する銀貨の額', '寄付する', function (raw) {
+        var d = W.donateParams(raw, moneyNow());
+        if (!d.ok) { toast(d.error, 'error'); return; }
+        confirmSheet('銀貨' + W.fmtInt(d.amount) + 'を寄付する', '自分のギルドの資産に入り、塔の点になります。戻りません。上限をこえた分は受け取りません。', '寄付する', function () {
+          s3bDo('tower_donate', { amount: d.amount }, 'tower', W.towerDonateDoneText).then(function (r) { if (r) twReload(); });
+        });
+      });
+    }
+    sec(box, '7つの塔');
+    v.towers.forEach(function (t) {
+      var card = cardEl(box, t.name + 'の塔', t.holderName, 'tw-card' + (t.mine ? ' mine' : '') + (t.target ? ' target' : ''));
+      var marks = [t.here ? '今いる大陸' : null, t.target ? 'ねらう塔' : null, t.mine ? '自分のギルドの塔' : null, t.eventUsed ? '良い出来事は使った' : null].filter(Boolean);
+      if (marks.length) {
+        var mk = el('p', 'prof-marks');
+        marks.forEach(function (m) { mk.appendChild(el('span', 'pill plain', m)); });
+        card.appendChild(mk);
+      }
+      cardLine(card, [t.ownerText, t.sinceText].filter(Boolean).join('・'));
+      cardLine(card, t.ratesText);
+      var list = el('div', 'tw-ranks');
+      t.rows.forEach(function (r) {
+        var line = el('div', 'tw-rank' + (r.mine ? ' mine' : ''));
+        line.appendChild(el('span', 'tw-no', r.rank + '位'));
+        var m = el('span', 'tw-main');
+        m.appendChild(el('span', 'tw-name', r.name));
+        m.appendChild(el('span', 'tw-parts', r.partsText));
+        line.appendChild(m);
+        line.appendChild(el('span', 'tw-total', r.totalText));
+        list.appendChild(line);
+      });
+      if (t.rows.length) card.appendChild(list); else cardLine(card, 'まだ点を取ったギルドはありません');
+      cardLine(card, t.dailyText);
+    });
+    if (v.historyText) note(box, v.historyText);
+    if (v.weightsText) note(box, v.weightsText);
+    infoBox(box, '塔の争いの決まり', v.notes);
+  }
+
+  /* ---- 競り ---- */
+  function aucReload() { if (onPage('auctions')) s3bLoad('auction_list', {}, 'auc', 'auction'); }
+  function renderAuctions(box) {
+    var o = state.open, c = s3c(), v = W.auctionsView(c.auc, o, E, Date.now());
+    if (!v) { s3bMissing(box, 'auc', 'auction_list', '競りを読む', 'auction'); return; }
+    if (c.aucErr) note(box, c.aucErr).classList.add('warn');
+    var top = padBox(box, 'top-gap');
+    top.appendChild(el('p', 'mut', '手持ち 銀貨' + W.fmtInt(moneyNow())));
+    if (v.ownedText) note(box, v.ownedText);
+    sec(box, '開いている競り');
+    if (!v.auctions.length) { var g0 = grp(box); row(g0, { label: '今はありません' }); }
+    v.auctions.forEach(function (a) {
+      var card = cardEl(box, a.name, a.reasonText, 'auc-card' + (a.leading ? ' mine' : ''));
+      [a.minText, a.highestText, a.nextMinText, a.leftText, a.myHoldText].forEach(function (t) { cardLine(card, t); });
+      if (a.leading) cardLine(card, '今は自分がいちばん高い入札です', 'good');
+      if (a.canBid) {
+        amountForm(card, 'auc-bid-' + a.guildId, a.nextMin !== null ? W.fmtInt(a.nextMin) + '以上' : '銀貨の額', a.name + 'への入札の額', '入札する', function (raw) {
+          var p = W.auctionBidParams(raw, a.nextMin, moneyNow(), a.myHold);
+          if (!p.ok) { toast(p.error, 'error'); return; }
+          confirmSheet(a.name + 'に入札する', W.auctionBidConfirmText(a, p.amount), '入札する', function () {
+            s3bDo('auction_bid', { guildId: a.guildId, amount: p.amount }, 'auction', function () { return '銀貨' + W.fmtInt(p.amount) + 'で入札しました'; }).then(function (r) { if (r) aucReload(); });
+          });
+        });
+      }
+    });
+    sec(box, 'ギルドの最低価格');
+    var g = grp(box);
+    v.guilds.forEach(function (x) {
+      var r = row(g, { label: x.name, sub: [x.ownerText, x.minText, x.feeText, x.protectedText].filter(Boolean).join('・'), tall: true, cls: 'wrap auc-li',
+        value: x.open ? '競り中' : (x.mine ? '自分のギルド' : null) });
+      if (x.canOpen) {
+        var b = miniBtn('競りを始める', function () {
+          confirmSheet(x.name + 'を競りに出す', W.auctionOpenConfirmText(x), '始める', function () {
+            s3bDo('auction_open', { guildId: x.guildId }, 'auction', function () { return x.name + 'の競りを始めました'; }).then(function (res) { if (res) aucReload(); });
+          });
+        }, true);
+        b.disabled = state.acting || x.poor;
+        r.appendChild(btns([b]));
+      }
+    });
+    infoBox(box, '競りの決まり', v.notes);
+  }
+
+  /* ---- 作る（職人） ---- */
+  function craftDraft(cr) {
+    var c = s3c();
+    var tps = W.craftTemplatesFor(cr.slot);
+    if (!c.craftDraft || !tps.some(function (t) { return t.id === c.craftDraft.templateId; })) c.craftDraft = { templateId: tps.length ? tps[0].id : null, targetQuality: null, element: null };
+    return c.craftDraft;
+  }
+  function craftReplan() {
+    var o = state.open, cr = W.crafterOf(o);
+    if (!cr) return;
+    var d = craftDraft(cr), c = s3c();
+    c.craftPlan = null;
+    s3bLoad('craft_plan', W.craftParams(d), 'craftPlan', 'craft');
+  }
+  function renderCraft(box) {
+    var o = state.open, c = s3c(), cr = W.crafterOf(o), ap = apNow();
+    if (!cr) {
+      note(box, '物を作れるのは、本業か副業が鍛冶師・防具師・細工師・錬金術師のときです。');
+      if (W.hasStage3(o)) { var g0 = grp(box, 'gap'); row(g0, { label: '職業', onClick: function () { go('profs'); } }); }
+      return;
+    }
+    var mv = W.materialsView(c.mats);
+    if (!mv) { s3bMissing(box, 'mats', 'materials', '素材を読む', 'craft'); return; }
+    if (c.matsErr) note(box, c.matsErr).classList.add('warn');
+    infoBox(box, cr.profName + (cr.rank ? '（階級' + cr.rank + '）' : '') + '：' + cr.slotName + 'を作る',
+      [mv.repText ? '家の銘 ' + mv.repText : null].concat(mv.repLines).concat(['行動力 ' + ap.points + '/' + ap.max]), 'school-now');
+    var d = craftDraft(cr);
+    sec(box, '作る型');
+    box.appendChild(segButtons('craft-seg', W.craftTemplatesFor(cr.slot), function (t) { return t.id === d.templateId; }, function (t) {
+      if (t.id === d.templateId) return;
+      d.templateId = t.id; craftReplan();
+    }));
+    if (cr.takesElement) {
+      var el0 = W.continentElement(E, o.character.continent);
+      if (el0) {
+        sec(box, '属性');
+        var els = [{ id: null, label: 'なし' }, { id: el0, label: W.ELEMENT_NAMES[el0] + '（この大陸）' }];
+        box.appendChild(segButtons('craft-seg', els, function (x) { return x.id === d.element; }, function (x) {
+          if (x.id === d.element) return;
+          d.element = x.id; craftReplan();
+        }));
+      }
+    }
+    sec(box, 'ねらう品質');
+    var pad = padBox(box);
+    pad.appendChild(el('p', 'mut', '空にすると、素材と階級でいちばん上をねらいます。' + (d.targetQuality ? '今は品質' + d.targetQuality + '。' : '')));
+    var form = el('form', 'row-form'), qi = el('input', 'in');
+    qi.type = 'text'; qi.inputMode = 'numeric'; qi.id = 'craft-quality'; qi.autocomplete = 'off'; qi.placeholder = 'おまかせ'; qi.setAttribute('aria-label', 'ねらう品質');
+    if (d.targetQuality) qi.value = String(d.targetQuality);
+    var qb = miniBtn('見積もる', function () {}); qb.type = 'submit';
+    form.appendChild(qi); form.appendChild(qb);
+    form.addEventListener('submit', function (ev) {
+      ev.preventDefault();
+      var s = String(qi.value || '').trim();
+      if (!s) { d.targetQuality = null; craftReplan(); return; }
+      var q = Number(s.replace(/[０-９]/g, function (ch) { return String.fromCharCode(ch.charCodeAt(0) - 0xfee0); }));
+      if (!(q >= 1 && q <= 10) || Math.floor(q) !== q) { toast('品質は1〜10の数で入れてください', 'error'); return; }
+      d.targetQuality = q; craftReplan();
+    });
+    pad.appendChild(form);
+    var pv = W.craftPlanView(c.craftPlan);
+    sec(box, '見積もり（' + W.templateName(d.templateId) + '）');
+    if (c.craftPlanErr) note(box, c.craftPlanErr).classList.add('warn');
+    if (!pv) {
+      if (!c.craftPlanErr) { var g1 = grp(box); row(g1, { label: state.acting ? '見積もり中…' : '見積もる', disabled: state.acting, onClick: craftReplan }); }
+    } else {
+      infoBox(box, null, [pv.capText, pv.expectedText, pv.completionText, pv.feeText, pv.elementText, pv.useLines.length ? '素材 ' + pv.useLines.join('・') : null,
+        pv.usesBoss ? '主の素材を使います' : null, pv.maxPriceText]);
+      var p2 = padBox(box, 'stack');
+      var b = btn('作る（行動力1）', function () {
+        confirmSheet('「' + W.templateName(d.templateId) + '」を作る', W.craftConfirmText(pv), '作る', function () {
+          s3bDo('craft', W.craftParams(d), 'craft', W.craftDoneText).then(function (r) {
+            if (r && onPage('craft')) s3bLoad('materials', {}, 'mats', 'craft').then(function (r2) { if (r2 && onPage('craft')) craftReplan(); });
+          });
+        });
+      }, 'pri');
+      b.disabled = state.acting || ap.points < 1 || (pv.fee !== null && pv.fee > moneyNow());
+      p2.appendChild(b);
+      if (ap.points < 1) p2.appendChild(el('p', 'mut center', '行動力がありません。10分に1回戻ります。'));
+    }
+    sec(box, '素材');
+    var g = grp(box);
+    if (!mv.items.length) row(g, { label: 'まだありません' });
+    mv.items.forEach(function (m) { row(g, { label: m.name, sub: m.gradeText || null, tall: !!m.gradeText, value: '×' + W.fmtInt(m.count) }); });
+    infoBox(box, '作るときの決まり', W.CRAFT_NOTES);
+  }
+
+  /* ---- 市場と店 ---- */
+  function mktReload() { if (onPage('market')) s3bLoad('market_browse', {}, 'mkt', 'market'); }
+  function renderMarket(box) {
+    var o = state.open, c = s3c(), v = W.marketView(c.mkt, o, Date.now(), c.mktSort || 'cheap');
+    if (!v) { s3bMissing(box, 'mkt', 'market_browse', '市場を読む', 'market'); return; }
+    if (c.mktErr) note(box, c.mktErr).classList.add('warn');
+    var money = moneyNow();
+    var top = padBox(box, 'top-gap');
+    top.appendChild(el('p', 'mut', [W.continentNameOf(E, o.character.continent) + 'の市場', '銀貨 ' + W.fmtInt(money), W.priceText(o.prices && o.prices.price), v.stallText].filter(Boolean).join('・')));
+    var p0 = padBox(box, 'stack');
+    p0.appendChild(btn('市場に出す', function () { go('marketList'); }, 'pri'));
+    sec(box, '自分の出品（' + v.my.length + (v.perSeller ? '/' + v.perSeller : '') + '）');
+    var g1 = grp(box);
+    if (!v.my.length) row(g1, { label: 'ありません' });
+    v.my.forEach(function (l) {
+      var r = itemRow(g1, { name: l.name, quality: l.quality, sub: l.priceText + '・' + l.sub });
+      r.classList.add('wrap');
+      var wb = miniBtn('取り下げる', function () {
+        s3bDo('market_withdraw', { listingId: l.id }, 'market', function () { return '取り下げました（品は持ち物に戻りました）'; }).then(function (res) { if (res) mktReload(); });
+      });
+      r.appendChild(btns([wb]));
+    });
+    sec(box, '並んでいる品（' + v.listings.length + '）');
+    box.appendChild(segButtons('mkt-seg', [{ id: 'cheap', label: '安い順' }, { id: 'quality', label: '品質順' }], function (x) { return x.id === (c.mktSort || 'cheap'); },
+      function (x) { c.mktSort = x.id; renderScroll(); }));
+    var g2 = grp(box);
+    if (!v.listings.length) row(g2, { label: '今は品がありません' });
+    v.listings.forEach(function (l) {
+      var r = itemRow(g2, { name: l.name, quality: l.quality, sub: l.sub });
+      r.classList.add('wrap');
+      r.appendChild(el('span', 'v mkt-price', l.priceText));
+      var bb = miniBtn('買う', function () {
+        confirmSheet('「' + l.name + '」を買う', '銀貨' + W.fmtInt(l.price) + 'を払います。取り消せません。', '買う', function () {
+          s3bDo('market_buy', { listingId: l.id }, 'market', function (res) { return W.marketBuyDoneText(res, l.name); }).then(function (res) { if (res) mktReload(); });
+        });
+      }, true);
+      bb.disabled = state.acting || l.price === null || l.price > money;
+      r.appendChild(btns([bb]));
+    });
+    if (v.shops.length) {
+      sec(box, '店');
+      var g3 = grp(box);
+      v.shops.forEach(function (s) { row(g3, { label: s.label, value: s.shelfText }); });
+    }
+    if (W.isMerchant(o) || v.myShop) renderMyShop(box, v);
+    infoBox(box, '市場の決まり', [v.limitsText].concat(v.notes));
+  }
+  function renderMyShop(box, v) {
+    sec(box, '自分の店（商人）');
+    var g = grp(box);
+    if (!v.myShop) {
+      row(g, { label: '店を開く', disabled: state.acting, onClick: function () {
+        s3bDo('shop_open', {}, 'market', function (r) { return '店を開きました' + (r.shop && typeof r.shop.capacity === 'number' ? '（棚' + r.shop.capacity + '）' : ''); }).then(function (r) { if (r) mktReload(); });
+      } });
+      note(box, 'ほかの人の品を預かって売り、委託料を受け取ります。');
+      return;
+    }
+    row(g, { label: '委託料', value: v.myShop.commissionText, disabled: state.acting, onClick: function () {
+      inputSheet({ title: '委託料を変える', text: '売れたときに受け取る割合を％で入れてください（決められる範囲はサーバーが確かめます）。', placeholder: '％', okLabel: '変える',
+        run: function (val) {
+          var p = W.commissionParams(val);
+          if (!p.ok) return p.error;
+          s3bDo('shop_commission', p.params, 'market', function () { return '委託料を' + W.pctText(p.params.rate) + 'にしました'; }).then(function (r) { if (r) mktReload(); });
+          return null;
+        } });
+    } });
+    row(g, { label: '棚', value: v.myShop.shelfText });
+    var r = row(g, { label: '店を閉じる', danger: true, chevron: false, disabled: state.acting, onClick: function () {
+      confirmSheet('店を閉じる', '並んでいる品は売った人に戻ります（ほかの人の分は、その人が次に開いたとき）。', '閉じる', function () {
+        s3bDo('shop_close', {}, 'market', function (res) { return '店を閉じました' + (typeof res.returned === 'number' && res.returned ? '（品' + res.returned + 'つを戻しました）' : ''); }).then(function (x) { if (x) mktReload(); });
+      });
+    } });
+    return r;
+  }
+  function renderMarketList(box) {
+    var o = state.open, c = s3c(), srcs = W.listingSources(o, E), mv = W.marketView(c.mkt, o, Date.now(), 'cheap');
+    var sel = srcs.filter(function (s) { return s.kind + ':' + s.id === c.mlSel; })[0] || null;
+    if (!c.mlShop) c.mlShop = null;
+    sec(box, '出す品');
+    var g = grp(box);
+    if (!srcs.length) row(g, { label: '出せる品がありません（持ち物の装備と素材）' });
+    srcs.forEach(function (s) {
+      var key = s.kind + ':' + s.id;
+      var r = row(g, { label: s.name, sub: s.sub || ' ', tall: true, cls: 'item-li', mark: key === c.mlSel, onClick: function () { c.mlSel = key === c.mlSel ? null : key; renderScroll(); } });
+      if (s.kind === 'item') { var q = el('span', 'q-badge q' + (s.quality || 0), s.quality ? String(s.quality) : ''); q.setAttribute('aria-hidden', 'true'); r.insertBefore(q, r.firstChild); }
+    });
+    if (mv && mv.shops.length > 1) {
+      sec(box, '出す店');
+      var shops = mv.shops.filter(function (s) { return s.kind !== 'npc'; });
+      var opts = [{ id: null, label: '大陸の世話役' }].concat(shops.map(function (s) { return { id: s.id, label: s.label.replace(/（.*$/, '') }; }));
+      box.appendChild(segButtons('mkt-seg', opts, function (x) { return x.id === c.mlShop; }, function (x) { c.mlShop = x.id; renderScroll(); }));
+    }
+    var shop = mv ? mv.shops.filter(function (s) { return c.mlShop ? s.id === c.mlShop : s.kind === 'npc'; })[0] || null : null;
+    sec(box, '値段');
+    var pad = padBox(box);
+    pad.appendChild(el('p', 'mut', sel ? '「' + sel.name + '」' + (sel.kind === 'item' && typeof sel.sellValue === 'number' ? '（店に売ると銀貨' + W.fmtInt(sel.sellValue) + '）' : '') : '上の一覧から品を選んでください。'));
+    var form = el('form', 'row-form ml-form'), pi = el('input', 'in');
+    pi.type = 'text'; pi.inputMode = 'numeric'; pi.id = 'ml-price'; pi.autocomplete = 'off'; pi.placeholder = '銀貨'; pi.setAttribute('aria-label', '値段（銀貨）');
+    form.appendChild(pi);
+    var ci = null;
+    if (sel && sel.kind === 'material') {
+      ci = el('input', 'in ml-count'); ci.type = 'text'; ci.inputMode = 'numeric'; ci.id = 'ml-count'; ci.autocomplete = 'off'; ci.placeholder = '数（1）'; ci.setAttribute('aria-label', '出す数');
+      form.appendChild(ci);
+    }
+    var b = miniBtn('出す', function () {}, true); b.type = 'submit'; b.disabled = state.acting || !sel;
+    form.appendChild(b);
+    form.addEventListener('submit', function (ev) {
+      ev.preventDefault();
+      var p = W.marketListParams(sel, { price: pi.value, count: ci ? ci.value : '' }, c.mlShop);
+      if (!p.ok) { toast(p.error, 'error'); return; }
+      confirmSheet('市場に出す', W.marketListConfirmText(sel, p.params, shop, mv ? mv.stallText : null), '出す', function () {
+        s3bDo('market_list', p.params, 'market', W.marketListDoneText, function () { c.mlSel = null; }).then(function (r) {
+          if (!r || !onPage('marketList')) return;
+          state.ui = W.uiBack(state.ui); render();
+          if (onPage('market')) s3bLoad('market_browse', {}, 'mkt', 'market');
+        });
+      });
+    });
+    pad.appendChild(form);
+    note(box, '値段の範囲（目安の値段から決まる）はサーバーが確かめます。範囲の外だと、範囲を知らせます。');
+  }
+
+  /* ---- トレード ---- */
+  function trReload() { if (onPage('trades')) s3bLoad('trade_list', {}, 'trades', 'trade'); }
+  function tradeCard(box, t, incoming) {
+    var card = cardEl(box, (incoming ? t.who + 'から' : t.who + 'へ'), t.kindText, 'tr-card');
+    cardLine(card, t.giveTitle + '：' + t.giveLines.join('・'));
+    cardLine(card, t.getTitle + '：' + t.getLines.join('・'));
+    cardLine(card, [t.statusText, t.leftText].filter(Boolean).join('・'));
+    if (!t.open) return card;
+    var a = el('div', 'school-act s3-act');
+    if (incoming) {
+      a.appendChild(miniBtn('断る', function () {
+        s3bDo('trade_respond', { tradeId: t.id, accept: false }, 'trade', function () { return '断りました'; }).then(function (r) { if (r) trReload(); });
+      }));
+      a.appendChild(miniBtn('受ける', function () {
+        confirmSheet(t.who + 'の' + t.kindText + 'を受ける', '受けると、すぐ持ち物が入れ替わります。' + t.giveTitle + '：' + t.giveLines.join('・') + '。' + t.getTitle + '：' + t.getLines.join('・') + '。', '受ける', function () {
+          s3bDo('trade_respond', { tradeId: t.id, accept: true }, 'trade', function () { return t.kindText + 'が成立しました'; }).then(function (r) { if (r) trReload(); });
+        });
+      }, true));
+    } else {
+      a.appendChild(miniBtn('取り消す', function () {
+        s3bDo('trade_cancel', { tradeId: t.id }, 'trade', function () { return '申し込みを取り消しました'; }).then(function (r) { if (r) trReload(); });
+      }));
+    }
+    card.appendChild(a);
+    return card;
+  }
+  function renderTrades(box) {
+    var o = state.open, c = s3c(), v = W.tradesView(c.trades, o, Date.now());
+    if (!v) { s3bMissing(box, 'trades', 'trade_list', 'トレードを読む', 'trade'); return; }
+    if (c.tradesErr) note(box, c.tradesErr).classList.add('warn');
+    sec(box, '届いた申し込み（' + v.incoming.length + '）');
+    if (!v.incoming.length) { var g0 = grp(box); row(g0, { label: 'ありません' }); }
+    v.incoming.forEach(function (t) { tradeCard(box, t, true); });
+    if (v.outgoing.length) {
+      sec(box, '自分の申し込み');
+      v.outgoing.forEach(function (t) { tradeCard(box, t, false); });
+    }
+    renderTradeForm(box);
+    infoBox(box, 'トレードの決まり', v.notes);
+  }
+  function renderTradeForm(box) {
+    var o = state.open, c = s3c(), srcs = W.listingSources(o, E);
+    var d = c.trDraft || (c.trDraft = { target: '', giveSilver: '', wantSilver: '', giveItems: [], giveMaterials: {} });
+    sec(box, '申し込む');
+    var pad = padBox(box);
+    var mk = function (id, ph, label, key, numeric) {
+      var i = el('input', 'in'); i.type = 'text'; i.id = id; i.autocomplete = 'off'; i.placeholder = ph; i.setAttribute('aria-label', label);
+      if (numeric) i.inputMode = 'numeric';
+      i.value = d[key] || '';
+      i.addEventListener('input', function () { d[key] = i.value; });
+      return i;
+    };
+    var f = el('form', 'tr-form');
+    var l1 = el('label', 'tr-l', '相手'); l1.appendChild(mk('tr-target', '名前#1234（同じ大陸の人）', 'トレードの相手', 'target')); f.appendChild(l1);
+    var l2 = el('label', 'tr-l', '出す銀貨'); l2.appendChild(mk('tr-give-silver', '0', '出す銀貨', 'giveSilver', true)); f.appendChild(l2);
+    var l3 = el('label', 'tr-l', 'ほしい銀貨'); l3.appendChild(mk('tr-want-silver', '0', 'ほしい銀貨', 'wantSilver', true)); f.appendChild(l3);
+    var sb = btn('申し込む', function () {}, 'pri'); sb.type = 'submit';
+    f.addEventListener('submit', function (ev) {
+      ev.preventDefault();
+      var p = W.tradeParams(d);
+      if (!p.ok) { toast(p.error, 'error'); return; }
+      var myItems = {};
+      srcs.forEach(function (s) { if (s.kind === 'item') myItems[s.id] = { name: s.name }; });
+      confirmSheet(p.params.want.silver ? 'トレードを申し込む' : '贈り物をする', W.tradeConfirmText(p.params, myItems), '申し込む', function () {
+        s3bDo('trade_propose', p.params, 'trade', function () { return '申し込みました（10分で消えます）'; }, function () { c.trDraft = null; }).then(function (r) { if (r) trReload(); });
+      });
+    });
+    pad.appendChild(f);
+    if (srcs.length) {
+      sec(box, '出す品（えらぶ）');
+      var g = grp(box);
+      srcs.forEach(function (s) {
+        if (s.kind === 'item') {
+          var on = d.giveItems.indexOf(s.id) >= 0;
+          row(g, { label: s.name, sub: s.sub || ' ', tall: true, mark: on, onClick: function () {
+            if (on) d.giveItems = d.giveItems.filter(function (u) { return u !== s.id; }); else d.giveItems.push(s.id);
+            renderScroll();
+          } });
+        } else {
+          var n = d.giveMaterials[s.id] || 0;
+          row(g, { label: s.name, sub: '持っている ' + s.sub + (n ? '・出す ' + n : ''), tall: true, mark: n > 0, onClick: function () {
+            d.giveMaterials[s.id] = n >= s.count ? 0 : n + 1; // 押すたびに1つずつ増やす。持っている数をこえると0に戻す
+            renderScroll();
+          } });
+        }
+      });
+      if (srcs.some(function (s) { return s.kind === 'material'; })) note(box, '素材は押すたびに1つずつ増えます（持っている数をこえると0に戻ります）。');
+    }
+    var p2 = padBox(box, 'stack');
+    p2.appendChild(sb);
+    sb.addEventListener('click', function () { f.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); });
+    sb.type = 'button';
+    note(box, '相手の装備をほしいときは、相手から申し込んでもらってください（相手の持ち物はここから選べません）。');
+  }
+  /* ---------- 段階③ まとまり② ここまで ---------- */
+  /* ---------- 12-23 段階③ まとまり③④：勢力・懸賞金と手配書・襲撃・護衛・ギルドを奪う・戦争・総力戦・魔王・闘技大会 ----------
+   * どれも重い操作（キャラを今まで進める）なので act() で呼び、返事の result を state.c.s3 にしまう。値はすべてサーバーの返事。
+   * 古いサーバー（factions・war・tournament がない返事）には、行を出さない（W.hasStage3C・W.hasStage3D）。
+   * 人を襲う・捕まえる・総力戦は、見込み（preview: true）を読んでから、確かめのカードを通して送る。
+   */
+  // 段階③の画面で not_available が来たら、その画面のボタンを消して「この機能はまだ使えません」だけ出す
+  function s3NotAvail(e) {
+    if (!(e instanceof ApiErr) || e.code !== 'not_available') return;
+    var cur = W.uiCurrent(state.ui);
+    if (cur && W.isStage3Page(cur.page)) { var c = s3c(); (c.offPages || (c.offPages = {}))[cur.page] = true; }
+  }
+  function s3OffPage(page) { var c = state.c && state.c.s3; return !!(c && c.offPages && c.offPages[page]); }
+  function s3cErr(area, e) { s3NotAvail(e); return e instanceof ApiErr ? W.s3cErrorMessage(area, e.code, e.message, e.status) : errText(e); }
+  function s3cLoad(action, params, key, area, pick) {
+    s3c()[key + 'Err'] = null;
+    return act(action, params || {}, {
+      done: function (r) { var c = s3c(); c[key] = pick ? pick(r.result, c[key]) : r.result; c[key + 'Err'] = null; },
+      fail: function (e) { s3c()[key + 'Err'] = s3cErr(area, e); }
+    });
+  }
+  function s3cDo(action, params, area, okText, after) {
+    return act(action, params || {}, {
+      done: function (r) { var res = r.result || {}; if (after) after(res); var t = okText ? okText(res) : null; if (t) toast(t); },
+      fail: function (e) { toast(s3cErr(area, e), 'error'); }
+    });
+  }
+  function s3cMissing(box, key, action, label, area, params) {
+    var c = s3c();
+    if (c[key + 'Err']) note(box, c[key + 'Err']).classList.add('warn');
+    var g = grp(box, 'gap');
+    row(g, { label: state.acting ? '読み込み中…' : label, disabled: state.acting, onClick: function () { s3cLoad(action, params || {}, key, area); } });
+  }
+  function curArg() { var cur = W.uiCurrent(state.ui); return cur ? cur.arg : null; }
+  function s3cEnter(page) {
+    var c = s3c(), arg = curArg();
+    if (c.offPages) delete c.offPages[page];
+    if (page === 'factions') s3cLoad('faction_status', {}, 'fac', 'faction');
+    if (page === 'wanted') { c.huntPv = null; c.huntPvErr = null; s3cLoad('faction_status', {}, 'fac', 'faction').then(function () { if (onPage('wanted')) s3cLoad('wanted_list', {}, 'wl', 'wanted'); }); }
+    if (page === 'raid') { c.raidPv = null; c.raidPvErr = null; s3cLoad('raid_targets', {}, 'rt', 'raid'); }
+    if (page === 'raidHistory') s3cLoad('raid_history', {}, 'rh', 'raid');
+    if (page === 'guards') s3cLoad('guard_offers', {}, 'go', 'guard');
+    if (page === 'seize') { c.sc = null; c.scErr = null; if (arg) s3cLoad('seize_check', { guildId: arg }, 'sc', 'seize'); }
+    if (page === 'war') s3cLoad('war_status', {}, 'ws', 'war');
+    if (page === 'totalWar') { c.twPv = null; c.twPvErr = null; if (arg) s3cLoad('total_war_challenge', { guildId: arg, preview: true }, 'twPv', 'war'); }
+    if (page === 'tournament') s3cLoad('tournament_status', {}, 'tn', 'tourn');
+    if (page === 'tournamentResults') { c.trNum = null; trLoad(arg); }
+  }
+  function apShort(box, ap, cost) {
+    if (ap.points < (cost || 1)) note(box, '行動力がありません。10分に1回戻ります。').classList.add('warn');
+  }
+  function chanceHead(box, who, pv) {
+    var head = el('div', 'tower-head duel-head');
+    head.appendChild(el('p', 'mut', '相手'));
+    head.appendChild(el('p', 'duel-opp', who));
+    var line = el('p');
+    line.appendChild(document.createTextNode('勝つ見込み '));
+    line.appendChild(el('strong', pv.risky ? 'bad' : null, pv.percentText));
+    head.appendChild(line);
+    box.appendChild(head);
+    return head;
+  }
+  function lastFight(box, key, title) {
+    var b = s3c()[key];
+    if (!b) return;
+    sec(box, title || '前回の戦い');
+    battleCard(box, b);
+  }
+
+  /* ---- 勢力 ---- */
+  function facReload() { if (onPage('factions')) s3cLoad('faction_status', {}, 'fac', 'faction'); }
+  function factionDone(r) { var c = s3c(); if (r && r.factions && c.fac) Object.keys(r.factions).forEach(function (k) { c.fac[k] = r.factions[k]; }); }
+  function levelSheet(title, text, levels, labelOf, run) {
+    openSheet({ title: title, text: text, options: levels.map(function (lv) { return { label: labelOf(lv), run: function () { run(lv); } }; }) });
+  }
+  function renderFactions(box) {
+    var o = state.open, c = s3c(), v = W.factionsView(c.fac, o, Date.now()), ap = apNow();
+    if (!v) { s3cMissing(box, 'fac', 'faction_status', '勢力を読む', 'faction'); return; }
+    if (c.facErr) note(box, c.facErr).classList.add('warn');
+    if (v.exposedText) note(box, v.exposedText).className = 'note warn s3c-exposed';
+    v.factions.forEach(function (f) {
+      var card = cardEl(box, f.name, f.member ? '入っている' : null, 'fac-card' + (f.member ? ' mine' : '') + (f.id === 'demon' ? ' demon' : ''));
+      visThumb(card.firstChild, ['faction:' + f.id], 'vis-emb', true, 0.5); // 12-24 見た目の強化
+      cardLine(card, f.rankText);
+      if (f.pointsText) { cardLine(card, f.pointsText); card.appendChild(meterEl(f.ratio, 'school-bar')); }
+      cardLine(card, f.pastText);
+      cardLine(card, f.blockedText, 'warn');
+      if (f.id === 'demon' && f.member) cardLine(card, 'このことは、あなたの画面にしか出ません');
+      var a = el('div', 'school-act s3-act');
+      if (f.member && f.canLeave) {
+        var lb = miniBtn('抜ける', function () {
+          confirmSheet(f.name + 'を抜ける', W.factionLeaveConfirmText(f.id), '抜ける', function () {
+            s3cDo('faction_leave', { factionId: f.id }, 'faction', function (r) { return r.message ? String(r.message) : f.name + 'を抜けました'; }, factionDone).then(function (r) { if (r) facReload(); });
+          });
+        });
+        lb.classList.add('danger');
+        a.appendChild(lb);
+      }
+      if (!f.member) {
+        var jb = miniBtn('入る', function () {
+          confirmSheet(f.name + 'に入る', W.factionJoinConfirmText(f.id), '入る', function () {
+            s3cDo('faction_join', { factionId: f.id }, 'faction', function (r) { return r.message ? String(r.message) : f.name + 'に入りました'; }, factionDone).then(function (r) { if (r) facReload(); });
+          });
+        }, true);
+        jb.disabled = state.acting || !f.canJoin;
+        a.appendChild(jb);
+      }
+      if (a.firstChild) card.appendChild(a);
+    });
+    if (v.perkLines.length) infoBox(box, '今の得', v.perkLines);
+    if (v.exposeText) note(box, v.exposeText);
+    v.requests.forEach(function (rq) {
+      sec(box, rq.factionName + 'の依頼（行動力' + rq.apCost + '）');
+      apShort(box, ap, rq.apCost);
+      var g = grp(box);
+      rq.list.forEach(function (x) {
+        row(g, { label: x.name, value: rq.levels.length ? '段1〜' + rq.levels.length : '', disabled: state.acting || ap.points < rq.apCost, onClick: function () {
+          levelSheet(x.name, '段が高いほど報酬が多い（銀貨は大陸の金庫から）。行動力' + rq.apCost + 'を使います。', rq.levels, function (lv) { return '段' + lv.level + '・' + lv.silverText; }, function (lv) {
+            s3cDo('faction_request', { factionId: rq.factionId, requestId: x.id, level: lv.level }, 'faction', W.requestDoneText, factionDone).then(function (r) { if (r) facReload(); });
+          });
+        } });
+      });
+    });
+    if (v.shady) {
+      sec(box, '裏の依頼（行動力' + v.shady.apCost + '・懸賞金が上がる）');
+      apShort(box, ap, v.shady.apCost);
+      var gs = grp(box);
+      v.shady.jobs.forEach(function (j) {
+        row(gs, { label: j.name, sub: '成功の見込み ' + j.successText, tall: true, disabled: state.acting || ap.points < v.shady.apCost, onClick: function () {
+          levelSheet(j.name, '成功の見込み ' + j.successText + '。受けると懸賞金が上がります。', j.levels, function (lv) { return lv.text; }, function (lv) {
+            confirmSheet(j.name + '（段' + lv.level + '）を受ける', W.shadyConfirmText(j, lv), '受ける', function () {
+              s3cDo('shady_job', { jobId: j.id, level: lv.level }, 'faction', W.shadyDoneText).then(function (r) { if (r) facReload(); });
+            });
+          });
+        } });
+      });
+    }
+    var gl = grp(box, 'gap');
+    row(gl, { label: '懸賞金と手配書', value: W.wantedRowValue(o) || '', onClick: function () { go('wanted'); } });
+    if (v.limits.length) infoBox(box, '今日の回数', v.limits);
+    infoBox(box, '勢力の決まり', v.notes);
+  }
+
+  /* ---- 懸賞金と手配書 ---- */
+  function wlReload() { if (onPage('wanted')) s3cLoad('wanted_list', {}, 'wl', 'wanted'); }
+  function huntPreview(t) {
+    var c = s3c();
+    c.huntFor = t; c.huntPv = null; c.huntPvErr = null;
+    s3cLoad('bounty_hunt', W.targetParams(t, { preview: true }), 'huntPv', 'wanted');
+  }
+  function renderWanted(box) {
+    var o = state.open, c = s3c(), f = o.factions, mv = W.myWantedView(f, c.fac), ap = apNow();
+    if (mv) {
+      var info = infoBox(box, '自分の手配度：' + mv.name + (mv.dots ? ' ' + mv.dots : ''), ['懸賞金 ' + mv.bountyText, mv.nextText].concat(mv.effects), 'wanted-me' + (mv.level ? ' on' : ''));
+      if (mv.exposed) info.appendChild(el('p', 'pick-info-l warn', '◆ 正体が知られた魔王軍：すべてのギルドの敵'));
+      if (mv.canPay) {
+        var a = el('div', 'school-act s3-act');
+        a.appendChild(miniBtn('払って消す（銀貨' + W.fmtInt(mv.payCost) + '）', function () {
+          confirmSheet('懸賞金を払って消す', W.bountyPayConfirmText(mv.payCost), '払う', function () {
+            s3cDo('bounty_pay', {}, 'wanted', function (r) { return r.message ? String(r.message).replace(/。$/, '') : '懸賞金を消しました'; }, function (r) { factionDone(r); if (s3c().fac) s3c().fac.payOff = null; })
+              .then(function (r) { if (r) wlReload(); });
+          });
+        }, true));
+        info.appendChild(a);
+      }
+    }
+    var v = W.wantedListView(c.wl, E);
+    if (!v) { s3cMissing(box, 'wl', 'wanted_list', '手配書を読む', 'wanted'); infoBox(box, '懸賞金の決まり', W.WANTED_NOTES); return; }
+    if (c.wlErr) note(box, c.wlErr).classList.add('warn');
+    sec(box, v.continentName + 'の手配書');
+    var g = grp(box);
+    if (!v.rows.length) row(g, { label: '今は手配されている人はいません' });
+    v.rows.forEach(function (x) {
+      var r = row(g, { label: x.label, sub: x.levelText + (x.dots ? ' ' + x.dots : '') + '・懸賞金 ' + x.bountyText, tall: true, cls: 'wrap' + (x.exposedDemon ? ' exposed' : ''), value: x.mine ? 'あなた' : null });
+      if (!x.mine) {
+        var b = miniBtn('捕まえる', function () { huntPreview(x); }, true);
+        b.disabled = state.acting;
+        var b2 = miniBtn('調べる', function () {
+          var cost = c.fac && typeof c.fac.investigateCost === 'number' ? c.fac.investigateCost : null;
+          confirmSheet(x.label + 'を騎士団に調べてもらう', W.investigateConfirmText(x.label, cost), '調べてもらう', function () {
+            s3cDo('investigate', W.targetParams(x), 'wanted', W.investigateDoneText).then(function (res) { if (res) wlReload(); });
+          });
+        });
+        b2.disabled = state.acting || x.exposedDemon;
+        r.appendChild(btns([b2, b]));
+      }
+    });
+    if (c.huntPvErr) note(box, c.huntPvErr).classList.add('warn');
+    var pv = W.huntPreviewView(c.huntPv);
+    if (pv && c.huntFor) {
+      sec(box, '捕まえに行く');
+      chanceHead(box, pv.opponent, pv);
+      infoBox(box, null, ['懸賞金 ' + pv.bountyText, pv.exposedDemon ? '正体が知られた魔王軍：倒すと相手は必ず死にます' : null,
+        pv.todayLeft !== null ? '今日あと' + pv.todayLeft + '回' : null, '行動力' + pv.apCost]);
+      var p = padBox(box, 'stack top-gap');
+      var hb = btn('捕まえに行く（行動力' + pv.apCost + '）', function () {
+        var t = c.huntFor;
+        confirmSheet(pv.opponent + 'を捕まえに行く', W.huntConfirmText(pv), '行く', function () {
+          s3cDo('bounty_hunt', W.targetParams(t), 'wanted', function (r) { var h = r.hunt || {}; return (h.opponent || '相手') + '：' + (h.won ? '捕まえた' : '捕まえられなかった'); },
+            function (r) { var cc = s3c(); cc.lastHunt = W.huntResultCard(r.hunt); cc.huntPv = null; cc.huntFor = null; }).then(function (r) { if (r) wlReload(); });
+        });
+      }, 'pri');
+      hb.disabled = state.acting || ap.points < pv.apCost || pv.todayLeft === 0;
+      p.appendChild(hb);
+      apShort(box, ap, pv.apCost);
+    }
+    lastFight(box, 'lastHunt', '前回の捕まえる');
+    var gl = grp(box, 'gap');
+    row(gl, { label: '騎士団に調べてもらう（名前#番号）', disabled: state.acting, onClick: function () {
+      inputSheet({ title: '騎士団に調べてもらう', text: '魔王軍ではないかと疑う人を入れてください。', placeholder: '例：ミナ#0421', label: '調べてもらう人の名前#番号', okLabel: '次へ', run: function (raw) {
+        var d = W.parseFriendDisplay(raw);
+        if (!d.ok) return d.error;
+        var cost = c.fac && typeof c.fac.investigateCost === 'number' ? c.fac.investigateCost : null;
+        setTimeout(function () {
+          confirmSheet(d.display + 'を騎士団に調べてもらう', W.investigateConfirmText(d.display, cost), '調べてもらう', function () {
+            s3cDo('investigate', { target: d.display }, 'wanted', W.investigateDoneText).then(function (res) { if (res) wlReload(); });
+          });
+        }, 0);
+        return null;
+      } });
+    } });
+    if (W.hasStage3C(o)) row(gl, { label: '勢力', value: W.factionRowValue(o) || '', onClick: function () { go('factions'); } });
+    infoBox(box, '懸賞金の決まり', W.WANTED_NOTES);
+  }
+
+  /* ---- 襲撃 ---- */
+  function rtReload() { if (onPage('raid')) s3cLoad('raid_targets', s3c().raidAs ? { as: s3c().raidAs } : {}, 'rt', 'raid'); }
+  function raidPreview(t, as) {
+    var c = s3c();
+    c.raidFor = t; c.raidPv = null; c.raidPvErr = null;
+    s3cLoad('raid', W.targetParams(t, { as: as, preview: true }), 'raidPv', 'raid');
+  }
+  function renderRaid(box) {
+    var o = state.open, c = s3c(), v = W.raidTargetsView(c.rt, E), ap = apNow(), f = o.factions || {};
+    if (!W.canRaidOf(o)) { note(box, '襲えるのは盗賊ギルドか魔王軍の人だけです。'); var g0 = grp(box, 'gap'); row(g0, { label: '勢力', onClick: function () { go('factions'); } }); return; }
+    if (!v) { s3cMissing(box, 'rt', 'raid_targets', '襲える相手を読む', 'raid'); return; }
+    if (c.rtErr) note(box, c.rtErr).classList.add('warn');
+    var both = !!(f.members && f.members.bandit && f.members.demon);
+    if (both) {
+      box.appendChild(segButtons('raid-as-seg', [{ id: 'bandit', name: '盗賊として' }, { id: 'demon', name: '魔王軍として' }], function (x) { return x.id === v.as; }, function (x) {
+        if (x.id === v.as) return;
+        c.raidAs = x.id; c.raidPv = null; c.raidFor = null;
+        s3cLoad('raid_targets', { as: x.id }, 'rt', 'raid');
+      }));
+    }
+    var top = padBox(box, 'top-gap');
+    top.appendChild(el('p', 'mut', v.asText + '・今日あと' + (v.todayLeft === null ? '—' : v.todayLeft) + '回・行動力 ' + ap.points));
+    sec(box, '同じ大陸の人');
+    var g = grp(box);
+    if (!v.rows.length) row(g, { label: '今は襲える人がいません' });
+    v.rows.forEach(function (x) {
+      var r = row(g, { label: x.label, sub: [x.canRaid ? '見込み ' + x.percentText : x.whyText, x.guardText, x.wantedText].filter(Boolean).join('・'), tall: true, cls: 'wrap' + (x.canRaid ? '' : ' off') });
+      if (x.canRaid) {
+        var b = miniBtn('見込み', function () { raidPreview(x, v.as); }, true);
+        b.disabled = state.acting || v.todayLeft === 0;
+        r.appendChild(btns([b]));
+      }
+    });
+    if (c.raidPvErr) note(box, c.raidPvErr).classList.add('warn');
+    var pv = W.raidPreviewView(c.raidPv);
+    if (pv && c.raidFor) {
+      sec(box, '襲う');
+      chanceHead(box, pv.opponent, pv);
+      infoBox(box, null, [pv.asText, pv.guardsText, pv.todayLeft !== null ? '今日あと' + pv.todayLeft + '回' : null, '行動力' + pv.apCost]);
+      var p = padBox(box, 'stack top-gap');
+      var rb = btn('襲う（行動力' + pv.apCost + '）', function () {
+        var t = c.raidFor, as = pv.as;
+        confirmSheet(pv.opponent + 'を襲う', W.raidConfirmText(pv), '襲う', function () {
+          s3cDo('raid', W.targetParams(t, { as: as }), 'raid', function (r) { var x = r.raid || {}; return (x.opponent || '相手') + '：' + (x.won ? '襲撃に成功した' : '襲撃は失敗した'); },
+            function (r) { var cc = s3c(); cc.lastRaid = W.raidResultCard(r.raid); cc.raidPv = null; cc.raidFor = null; }).then(function (r) { if (r) rtReload(); });
+        });
+      }, 'pri');
+      rb.disabled = state.acting || ap.points < pv.apCost || pv.todayLeft === 0;
+      p.appendChild(rb);
+      apShort(box, ap, pv.apCost);
+    }
+    lastFight(box, 'lastRaid', '前回の襲撃');
+    var gl = grp(box, 'gap');
+    row(gl, { label: '襲撃などの記録', onClick: function () { go('raidHistory'); } });
+    row(gl, { label: '作戦', value: 'ログアウト中に襲われたときも、この作戦で戦います', tall: true, onClick: function () { go('strategy'); } });
+    infoBox(box, '襲撃の決まり', W.RAID_NOTES);
+  }
+  function renderRaidHistory(box) {
+    var c = s3c(), list = W.raidHistoryView(c.rh, Date.now());
+    if (!list) { s3cMissing(box, 'rh', 'raid_history', '記録を読む', 'raid'); return; }
+    if (c.rhErr) note(box, c.rhErr).classList.add('warn');
+    note(box, '襲撃・捕まえる・ギルドを奪う・騎士団の調査の記録（30日）。');
+    if (!list.length) { var g0 = grp(box); row(g0, { label: 'まだ記録はありません' }); return; }
+    list.forEach(function (x) {
+      var card = cardEl(box, x.kind + '：' + x.title, x.outcomeText, 'rh-card' + (x.mine ? ' mine' : ''));
+      cardLine(card, [x.when, x.silverText].filter(Boolean).join('・'));
+      x.lines.slice(0, 6).forEach(function (t) { card.appendChild(el('p', 'battle-line', t)); });
+    });
+  }
+
+  /* ---- 護衛 ---- */
+  function goReload() { if (onPage('guards')) s3cLoad('guard_offers', {}, 'go', 'guard'); }
+  function renderGuards(box) {
+    var o = state.open, c = s3c(), v = W.guardsView(c.go, o, Date.now());
+    if (!v) { s3cMissing(box, 'go', 'guard_offers', '護衛を読む', 'guard'); return; }
+    if (c.goErr) note(box, c.goErr).classList.add('warn');
+    var top = padBox(box, 'top-gap');
+    top.appendChild(el('p', 'mut', '手持ち 銀貨' + W.fmtInt(moneyNow())));
+    sec(box, '雇っている護衛');
+    var gm = grp(box);
+    if (!v.mine.length) row(gm, { label: 'いません' });
+    v.mine.forEach(function (k) { row(gm, { label: k.text, value: k.leftText }); });
+    if (v.hasGuard) {
+      var p0 = padBox(box);
+      var eb = btn('護衛をやめる', function () {
+        confirmSheet('護衛をやめる', '残りの時間の分は戻りません（前払いです）。', 'やめる', function () {
+          s3cDo('guard_end', {}, 'guard', function () { return '護衛をやめました'; }).then(function (r) { if (r) goReload(); });
+        });
+      }, 'danger');
+      p0.appendChild(eb);
+    }
+    if (v.exposed) note(box, '正体が知られた魔王軍は、護衛を雇えません。').classList.add('warn');
+    var hire = function (x) {
+      confirmSheet(x.label + 'を雇う', W.guardHireConfirmText(x, v), '雇う', function () {
+        s3cDo('guard_hire', W.guardHireParams(x), 'guard', function (r) { return r.message ? String(r.message).replace(/。$/, '') : '護衛を雇いました'; }).then(function (r) { if (r) goReload(); });
+      });
+    };
+    if (v.players.length) {
+      sec(box, '引き受けている騎士団のプレイヤー（' + v.hoursText + '）');
+      var gp = grp(box);
+      v.players.forEach(function (x) { row(gp, { label: x.label, value: x.feeText, disabled: state.acting || v.hasGuard || v.exposed, onClick: function () { hire(x); } }); });
+    }
+    sec(box, '騎士団の兵（' + v.hoursText + '）');
+    var gn = grp(box);
+    v.npc.forEach(function (x) { row(gn, { label: x.label, value: x.feeText, disabled: state.acting || v.hasGuard || v.exposed, onClick: function () { hire(x); } }); });
+    if (v.hasGuard) note(box, '今の護衛が終わってから、ほかの護衛を雇えます。');
+    if (v.isKnight) {
+      sec(box, '護衛を引き受ける（騎士団の人）');
+      var gk = grp(box);
+      checkRow(gk, 'ほかの人の護衛を引き受ける', v.offering, state.acting, function (on) {
+        s3cDo('guard_available', { on: on }, 'guard', function (r) { return r.available ? '護衛を引き受けます（1日 銀貨' + W.fmtInt(r.feePerDay) + '）' : '護衛を引き受けるのをやめました'; }).then(function (r) { if (r) goReload(); });
+      });
+      note(box, '料金は騎士団の階級で決まります。');
+    }
+    infoBox(box, '護衛の決まり', v.notes);
+  }
+
+  /* ---- ギルドを奪う ---- */
+  function renderSeize(box, gid) {
+    var c = s3c(), v = W.seizeView(c.sc, Date.now()), ap = apNow();
+    if (!gid) { note(box, 'ギルドを選んでください（その他 → ギルド）。'); return; }
+    if (!v) { s3cMissing(box, 'sc', 'seize_check', '見込みを読む', 'seize', { guildId: gid }); return; }
+    if (c.scErr) note(box, c.scErr).classList.add('warn');
+    chanceHead(box, v.guildName + '（' + v.ownerText + '）', v);
+    infoBox(box, null, [v.guardsCount ? '持ち主の護衛 ' + v.guardsCount + '人' : '持ち主の護衛はいません'].concat(v.guardLines, [v.budgetText, v.protectedText, '行動力' + v.apCost]));
+    if (!v.can) note(box, v.whyText).classList.add('warn');
+    var p = padBox(box, 'stack top-gap');
+    var b = btn('挑む（行動力' + v.apCost + '）', function () {
+      confirmSheet(v.guildName + 'に挑む', W.seizeConfirmText(v), '挑む', function () {
+        s3cDo('seize', { guildId: gid }, 'seize', function (r) { var s = r.seize || {}; return s.won ? (s.guildName || 'ギルド') + 'の長になりました' : (s.guildName || 'ギルド') + 'を奪えませんでした'; },
+          function (r) { var cc = s3c(); cc.lastSeize = W.seizeResultCard(r.seize); state.c.guildList = null; })
+          .then(function (r) { if (r && onPage('seize')) s3cLoad('seize_check', { guildId: gid }, 'sc', 'seize'); });
+      });
+    }, 'pri');
+    b.disabled = state.acting || !v.can || ap.points < v.apCost;
+    p.appendChild(b);
+    apShort(box, ap, v.apCost);
+    lastFight(box, 'lastSeize', '前回の挑戦');
+    infoBox(box, 'ギルドを奪う決まり', v.notes);
+  }
+
+  /* ---- 戦争の様子・総力戦・魔王に挑む ---- */
+  function wsReload() { if (onPage('war')) s3cLoad('war_status', {}, 'ws', 'war'); }
+  function renderWar(box) {
+    var o = state.open, c = s3c(), v = W.warView(c.ws, o, E, Date.now()), ap = apNow();
+    if (!v || !c.ws) { s3cMissing(box, 'ws', 'war_status', '戦争の様子を読む', 'war'); return; }
+    if (c.wsErr) note(box, c.wsErr).classList.add('warn');
+    var info = infoBox(box, v.phaseText + (v.timeText ? '（' + v.timeText + '）' : ''), [v.demonText, v.roleText, v.weakText, v.challengesText], 'war-now ' + v.phase);
+    info.appendChild(meterEl(v.demonRatio, 'school-bar war-bar'));
+    if (v.phase === 'active') note(box, '戦争中は物価と魔物の強さが上がります。').classList.add('warn');
+    sec(box, '魔王と幹部格');
+    var gk = grp(box);
+    if (v.kingText) row(gk, { label: '魔王', value: v.kingText });
+    if (v.cadreText) row(gk, { label: v.cadreText, value: '' });
+    v.cadre.filter(function (x) { return x.text !== '—'; }).forEach(function (x) { row(gk, { label: x.name, value: x.text }); });
+    if (!v.canKing && v.kingWhyText) note(box, '魔王に挑む：' + v.kingWhyText);
+    if (v.canKing) {
+      var pk = padBox(box);
+      var kb = btn('魔王に挑む（行動力' + v.apCost + '）', function () {
+        confirmSheet('魔王に挑む', '決闘で魔王に挑みます。勝つと魔王になります。負けても死にません。行動力' + v.apCost + 'を使います。', '挑む', function () {
+          s3cDo('king_challenge', {}, 'war', function (r) { return r.won ? '魔王に勝ち、新しい魔王になった' : '魔王に挑んだが敗れた'; }, function (r) { s3c().lastKing = W.kingResultCard(r); }).then(function (r) { if (r) wsReload(); });
+        });
+      }, 'pri');
+      kb.disabled = state.acting || ap.points < v.apCost;
+      pk.appendChild(kb);
+    }
+    if (!v.canGuildKing && v.guildKingWhyText) note(box, 'ギルドで魔王に挑む：' + v.guildKingWhyText);
+    if (v.canGuildKing) {
+      var pg = padBox(box);
+      var gb = btn('ギルドで魔王に挑む', function () {
+        confirmSheet('ギルドで魔王に挑む', '守る5人で魔王と戦います。勝つと魔王軍はしばらく弱まります。1日1回です。', '挑む', function () {
+          s3cDo('guild_king_challenge', { guildId: v.myGuildId }, 'war', function (r) { return r.guildWon ? 'ギルドが魔王を倒した' : '魔王に退けられた'; },
+            function (r) { s3c().lastKing = W.guildKingResultCard(r, (v.guilds.filter(function (g) { return g.mine; })[0] || {}).name); }).then(function (r) { if (r) wsReload(); });
+        });
+      }, 'pri');
+      gb.disabled = state.acting;
+      pg.appendChild(gb);
+    }
+    lastFight(box, 'lastKing', '前回の魔王との戦い');
+    sec(box, '自分のギルドの守る5人');
+    if (v.myOrderText) note(box, v.myOrderText);
+    if (v.lineup) {
+      var gl = grp(box);
+      v.lineup.forEach(function (x) { row(gl, { label: x.order + '番目 ' + x.label + (x.me ? '（あなた）' : ''), value: x.kindText + '・' + x.powerText }); });
+    } else note(box, v.lineupNote);
+    sec(box, '7つのギルド');
+    v.guilds.forEach(function (g) {
+      var card = cardEl(box, g.name, g.continentName, 'war-card' + (g.mine ? ' mine' : '') + (g.collapsed ? ' collapsed' : ''));
+      cardLine(card, g.assetsText);
+      cardLine(card, g.lossText);
+      cardLine(card, g.collapsedText, 'warn');
+      if (v.isDemon && v.canTotalWar && g.canChallenge) {
+        var a = el('div', 'school-act s3-act');
+        var b = miniBtn('総力戦', function () { go('totalWar', g.guildId); }, true);
+        b.disabled = state.acting;
+        a.appendChild(b);
+        card.appendChild(a);
+      } else if (v.isDemon && v.canTotalWar && g.whyText) cardLine(card, g.whyText);
+    });
+    if (v.logLines.length) {
+      sec(box, '記録');
+      var gr = grp(box);
+      v.logLines.forEach(function (x) { textRow(gr, x.when, x.text); });
+    }
+    infoBox(box, '戦争の決まり', v.notes);
+  }
+  function renderTotalWar(box, gid) {
+    var c = s3c(), pv = W.totalWarPreviewView(c.twPv), ap = apNow();
+    if (!gid) { note(box, '戦争の様子からギルドを選んでください。'); return; }
+    if (!pv) { s3cMissing(box, 'twPv', 'total_war_challenge', '見込みを読む', 'war', { guildId: gid, preview: true }); lastFight(box, 'lastWar', '前回の総力戦'); return; }
+    if (c.twPvErr) note(box, c.twPvErr).classList.add('warn');
+    chanceHead(box, pv.guildName + 'の守る' + pv.lineup.length + '人', pv);
+    if (pv.warning) note(box, pv.warning).className = 'note warn s3c-exposed';
+    var g = grp(box);
+    pv.lineup.forEach(function (x) { row(g, { label: x.order + '番目 ' + x.label, value: x.kindText + '・' + x.powerText }); });
+    infoBox(box, null, [pv.multText, '挑むと正体が知られ、すべてのギルドの敵になります', '負けると必ず死にます', '行動力' + pv.apCost]);
+    var p = padBox(box, 'stack top-gap');
+    var b = btn('総力戦を挑む（行動力' + pv.apCost + '）', function () {
+      openSheet({ title: pv.guildName + 'に総力戦を挑む', text: W.totalWarConfirmText(pv), note: '取り消せません。',
+        options: [{ label: '挑む', primary: true, run: function () {
+          s3cDo('total_war_challenge', { guildId: gid }, 'war', function (r) { var w = r.war || {}; return w.won ? (w.guildName || 'ギルド') + 'を勝ち抜いた' : '総力戦で止められた'; },
+            function (r) { var cc = s3c(); cc.lastWar = W.totalWarResultCard(r.war); cc.twPv = null; cc.ws = null; });
+        } }] });
+    }, 'pri');
+    b.disabled = state.acting || ap.points < pv.apCost;
+    p.appendChild(b);
+    apShort(box, ap, pv.apCost);
+    lastFight(box, 'lastWar', '前回の総力戦');
+  }
+
+  /* ---- 闘技大会・大会の結果 ---- */
+  function tnReload() { if (onPage('tournament')) s3cLoad('tournament_status', {}, 'tn', 'tourn'); }
+  function tnSet(params, okText) {
+    s3cDo('tournament_settings', params, 'tourn', function () { return okText; }).then(function (r) { if (r) tnReload(); });
+  }
+  function renderTournament(box) {
+    var o = state.open, c = s3c(), v = W.tournView(c.tn, o, E, Date.now());
+    if (!v) { s3cMissing(box, 'tn', 'tournament_status', '闘技大会を読む', 'tourn'); return; }
+    if (c.tnErr) note(box, c.tnErr).classList.add('warn');
+    sec(box, '次の大会');
+    var g = grp(box);
+    v.nextLines.forEach(function (x) { row(g, { label: x.label, sub: x.value, tall: true }); });
+    sec(box, '出る設定');
+    var gs = grp(box);
+    checkRow(gs, '大会に出る', v.entered, state.acting, function (on) { tnSet({ enter: on }, on ? '大会に出ます' : '大会に出ません'); });
+    note(box, '大会の作戦：' + v.strategyText);
+    box.appendChild(segButtons('tourn-style-seg', [{ id: null, name: '決闘の作戦' }].concat(W.STRATEGY_STYLES), function (x) { return x.id === v.strategyStyle; }, function (x) {
+      if (x.id === v.strategyStyle || state.acting) return;
+      tnSet(W.tournSettingsParams(undefined, x.id), x.id ? '大会の作戦を「' + x.name + '」にしました' : '大会は決闘の作戦で戦います');
+    }));
+    sec(box, '王者と称号');
+    var gc = grp(box);
+    v.championLines.forEach(function (t) { row(gc, { label: t }); });
+    v.titleLines.forEach(function (t) { row(gc, { label: 'あなたの称号', value: t }); });
+    [['continental', v.lastContinental], ['world', v.lastWorld]].forEach(function (pair) {
+      var last = pair[1];
+      if (!last) return;
+      sec(box, last.title);
+      var gl = grp(box);
+      last.rows.forEach(function (x) { row(gl, { label: x.label, value: x.value }); });
+      row(gl, { label: '結果をくわしく見る', onClick: function () { go('tournamentResults', pair[0]); } });
+    });
+    if (!v.lastContinental) { var g0 = grp(box, 'gap'); row(g0, { label: '大陸大会の結果を見る', onClick: function () { go('tournamentResults', 'continental'); } }); }
+    if (v.prizeLines.length) infoBox(box, '賞金', v.prizeLines);
+    infoBox(box, '闘技大会の決まり', v.notes);
+  }
+  function trLoad(kind) {
+    var c = s3c(), p = { kind: kind === 'world' ? 'world' : 'continental' };
+    if (c.trNum) p.number = c.trNum;
+    c.tr = null;
+    return s3cLoad('tournament_results', p, 'tr', 'tourn');
+  }
+  function renderTournamentResults(box, kind) {
+    var c = s3c(), v = W.tournResultsView(c.tr, E);
+    var nav = function () {
+      var p = padBox(box, 'top-gap');
+      var cur = v ? v.number : c.trNum;
+      var pb = miniBtn('‹ 前の回', function () { c.trNum = cur - 1; trLoad(kind); });
+      pb.disabled = state.acting || !(cur > 1);
+      var nb = miniBtn('次の回 ›', function () { c.trNum = cur + 1; trLoad(kind); });
+      nb.disabled = state.acting || !cur;
+      p.appendChild(btns([pb, nb]));
+    };
+    if (!v) {
+      if (c.trErr) note(box, c.trErr).classList.add('warn');
+      if (c.trNum) nav();
+      var g0 = grp(box, 'gap');
+      row(g0, { label: state.acting ? '読み込み中…' : (c.trNum ? 'いちばん新しい回を見る' : '結果を読む'), disabled: state.acting, onClick: function () { c.trNum = null; trLoad(kind); } });
+      return;
+    }
+    var info = infoBox(box, v.title, [v.when, v.entrantsText, v.championText, v.poolText], 'school-now');
+    info.classList.add('tr-head');
+    nav();
+    sec(box, '順位');
+    var gs = grp(box);
+    v.standings.forEach(function (x) { row(gs, { label: x.label, value: x.value }); });
+    if (v.payouts.length) {
+      sec(box, '賞金と功績');
+      var gp = grp(box);
+      v.payouts.forEach(function (x) { row(gp, { label: x.label, value: x.value }); });
+    }
+    sec(box, '組み合わせ');
+    v.rounds.forEach(function (rd) {
+      var card = cardEl(box, rd.no + '回戦', null, 'tr-round');
+      rd.matches.forEach(function (m) {
+        var line = el('p', 'tr-match');
+        line.appendChild(el('span', null, m.text));
+        if (m.winner) line.appendChild(el('span', 'tr-win', '勝ち ' + m.winner));
+        card.appendChild(line);
+      });
+    });
+  }
+  /* ---------- 段階③ まとまり③④ ここまで ---------- */
+  /* ===== 12-24 段階④（称号・アルバム・年代記・ランキング）ここから =====
+   * 称号・アルバム・ランキングは軽い操作（title_list・title_equip・album_get・album_visibility・ranking_get。返事に今の中身はない）なので api() で呼び、
+   * result を state.c.s4 にしまう。年代記（chronicle_list）は段階③の重い操作のまま（renderChronicle）。値はすべてサーバーの返事。
+   * 古いサーバー（重い返事に stage4 がない）には、行を出さない（W.s4.hasStage4）。not_available は段階③と同じく画面のボタンを消す。
+   */
+  var S4 = W.s4 || null;
+  function s4c() { if (!state.c.s4) state.c.s4 = {}; return state.c.s4; }
+  function s4On() { return !!S4 && S4.hasStage4(state.open); }
+  function s4Err(area, e) { s3NotAvail(e); return e instanceof ApiErr ? S4.errorMessage(area, e.code, e.message, e.status) : errText(e); }
+  // 読む（同じ key を読んでいる間は2回呼ばない）。pick(result, 前の値) で入れ方を変える
+  function s4Load(action, params, key, area, pick) {
+    var c = s4c(), cc = state.c;
+    if (c[key + 'Loading']) return Promise.resolve(null);
+    c[key + 'Loading'] = true; c[key + 'Err'] = null;
+    return api(action, params || {}).then(function (r) { if (cc === state.c) c[key] = pick ? pick(r.result, c[key]) : r.result; return r; },
+      function (e) { if (cc === state.c) c[key + 'Err'] = s4Err(area, e); return null; })
+      .then(function (r) { c[key + 'Loading'] = false; render(); return r; });
+  }
+  // 変える（付け替え・公開）。同時に2つは動かさない
+  function s4Do(action, params, area, done) {
+    if (state.acting) return Promise.resolve(null);
+    state.acting = true;
+    render();
+    return api(action, params || {}).then(function (r) { if (done) done(r.result || {}); return r; }, function (e) { toast(s4Err(area, e), 'error'); return null; })
+      .then(function (r) { state.acting = false; render(); return r; });
+  }
+  function s4Missing(box, key, label, run) {
+    var c = s4c();
+    if (c[key + 'Err']) note(box, c[key + 'Err']).classList.add('warn');
+    var g = grp(box, 'gap');
+    row(g, { label: c[key + 'Loading'] ? '読み込み中…' : label, disabled: !!c[key + 'Loading'], onClick: run });
+  }
+  function s4Enter(page) {
+    if (!S4 || S4.PAGE_IDS.indexOf(page) < 0) return;
+    var c = s4c(), arg = curArg(), o = state.open;
+    if (page === 'titles') s4Load('title_list', {}, 'titles', 'title');
+    if (page === 'titleInfo' && !c.titles) s4Load('title_list', {}, 'titles', 'title');
+    if (page === 'album') {
+      s4Load('album_get', {}, 'albumMe', 'album');
+      var b = S4.brief(o);
+      if (b && b.lineageId) s4Load('album_get', { lineageId: b.lineageId }, 'albumLin', 'album');
+    }
+    if (page === 'albumLife' && arg === 'me' && !c.albumMe) s4Load('album_get', {}, 'albumMe', 'album');
+    if (page === 'albumView') {
+      var m = /^(p|npc):(.+)$/.exec(String(arg || ''));
+      c.albumOther = null; c.albumOtherErr = null; c.albumOtherKey = arg;
+      if (m) s4Load('album_get', m[1] === 'p' ? { display: m[2] } : { npcId: m[2] }, 'albumOther', 'album');
+    }
+    if (page === 'firsts' && !s3c().chronFirsts) s3Load('chronicle_list', { includeOpen: true }, 'chronF', function (res) { if (res && Array.isArray(res.firsts)) s3c().chronFirsts = res.firsts; return res; });
+    if (page === 'rankingBoard') {
+      if (!c.rk || c.rk.cat !== arg) c.rk = { cat: S4.rankCategory(arg) ? arg : 'merit', scope: 'all', periodId: null };
+      c.rank = null;
+      rkLoad();
+    }
+  }
+  // 順位表を読む（部門・範囲・期間を続けて変えても、最後に頼んだものだけを入れる）
+  function rkLoad() {
+    var c = s4c(), rk = c.rk, cc = state.c, seq = (c.rankSeq = (c.rankSeq || 0) + 1);
+    c.rankLoading = true; c.rankErr = null;
+    return api('ranking_get', S4.rankingParams(rk.cat, rk.scope, rk.periodId)).then(function (r) { if (cc === state.c && seq === c.rankSeq) c.rank = r.result; },
+      function (e) { if (cc === state.c && seq === c.rankSeq) c.rankErr = s4Err('ranking', e); })
+      .then(function () { if (seq === c.rankSeq) c.rankLoading = false; render(); });
+  }
+  function s4RankTitle(cur) {
+    if (!S4 || !cur || cur.page !== 'rankingBoard') return null;
+    var cat = S4.rankCategory(cur.arg), rk = state.c && state.c.s4 ? state.c.s4.rk : null;
+    return cat ? cat.name + '・' + S4.rankScopeName(cat.id, rk && rk.cat === cat.id ? rk.scope : 'all', E) : null;
+  }
+  function s4AlbumName(cur) {
+    if (!S4 || !cur || (cur.page !== 'albumLife' && cur.page !== 'albumView')) return null;
+    var s = albumSrc(cur.arg);
+    return s && s.visible !== false && s.life && s.life.name ? s.life.name + 'のアルバム' : null;
+  }
+  function segEl(cls, list, onPick) {
+    var seg = el('div', 'pick-seg ' + cls);
+    list.forEach(function (x) {
+      var b = el('button', 'pick-segb' + (x.on ? ' on' : ''), x.label);
+      b.type = 'button';
+      b.setAttribute('aria-pressed', x.on ? 'true' : 'false');
+      b.addEventListener('click', function () { onPick(x.id); });
+      seg.appendChild(b);
+    });
+    return seg;
+  }
+
+  /* ---- 称号 ---- */
+  function renderTitles(box) {
+    var c = s4c(), v = S4.titlesView(c.titles, state.open);
+    if (!v) { s4Missing(box, 'titles', '称号を読む', function () { s4Load('title_list', {}, 'titles', 'title'); }); return; }
+    if (c.titlesErr) note(box, c.titlesErr).classList.add('warn');
+    var now = infoBox(box, '今つけている称号', [v.equipped ? v.equipped.name : 'つけていない', v.effectsText ? '効果：' + v.effectsText : null], 'title-now');
+    now.appendChild(el('p', 'title-sample', v.sample));
+    if (v.empty) note(box, v.emptyText);
+    v.groups.forEach(function (gr) {
+      sec(box, gr.head);
+      var g = grp(box);
+      gr.rows.forEach(function (t) {
+        row(g, { label: t.name, sub: t.sub || (t.blockedText ? '今は付けられない' : null), tall: !!(t.sub || t.blockedText), pill: t.equipped ? 'つけている' : null,
+          cls: 'title-li title-' + gr.kind + (t.blocked ? ' blocked' : ''), onClick: function () { go('titleInfo', t.id); } });
+      });
+    });
+    if (v.locked.length) {
+      sec(box, 'まだの称号');
+      var gl = grp(box), open = !!c.lockedOpen;
+      var tg = row(gl, { label: (open ? 'たたむ' : 'ひらく') + '（' + v.locked.length + '個）', chevron: false, onClick: function () { c.lockedOpen = !open; renderScroll(); } });
+      tg.setAttribute('aria-expanded', open ? 'true' : 'false');
+      if (open) v.locked.forEach(function (t) {
+        row(gl, { label: t.name, sub: [t.categoryName, t.rarityName, t.effText].filter(Boolean).join('・') || null, tall: true, cls: 'title-locked' + (t.secret ? ' secret' : ''),
+          onClick: function () { openSheet({ title: t.name, text: '条件：' + (t.cond || '？？？'), options: [], note: t.effText ? '付けている間：' + t.effText : '' }); } });
+      });
+    }
+    infoBox(box, '称号の決まり', v.notes);
+  }
+  function renderTitleInfo(box, id) {
+    var c = s4c(), v = S4.titleInfoView(c.titles, id, state.open);
+    if (!v) {
+      if (c.titlesErr) note(box, c.titlesErr).classList.add('warn');
+      note(box, c.titlesLoading || !c.titles ? '読み込み中…' : 'その称号は見つかりません');
+      return;
+    }
+    var card = infoBox(box, v.name, v.lines, 'title-card title-' + v.kind + (v.equipped ? ' mine' : ''));
+    card.appendChild(el('p', 'title-sample', v.sample));
+    if (v.blockedText) note(box, v.blockedText).classList.add('warn');
+    var p = padBox(box, 'stack');
+    var b = btn(v.buttonLabel, function () {
+      s4Do('title_equip', v.params, 'title', function (r) {
+        var a = S4.applyTitleEquip(c.titles, state.open && state.open.stage4, r);
+        c.titles = a.res;
+        if (state.open && a.brief) state.open.stage4 = a.brief;
+        toast(S4.titleEquipDoneText(r, v.equipped));
+      });
+    }, v.equipped ? null : 'pri');
+    b.disabled = state.acting || !v.canPress;
+    p.appendChild(b);
+  }
+
+  /* ---- アルバム ---- */
+  function myDisplay() { return state.open && state.open.player ? state.open.player.display : ''; }
+  function albumSrc(arg) {
+    var c = s4c();
+    if (arg === 'me') return c.albumMe || null;
+    var m = /^lin:(\d+)$/.exec(String(arg || ''));
+    if (m) {
+      var x = c.albumLin && Array.isArray(c.albumLin.lives) ? c.albumLin.lives[Number(m[1])] : null;
+      return x ? { visible: true, life: x.life, ownerDisplay: x.ownerDisplay, ownerKind: x.ownerKind, entries: x.entries } : null;
+    }
+    return c.albumOtherKey === arg ? c.albumOther : null;
+  }
+  function albumErrKey(arg) { return arg === 'me' ? 'albumMe' : (/^lin:/.test(String(arg || '')) ? 'albumLin' : 'albumOther'); }
+  function renderAlbum(box) {
+    var c = s4c(), o = state.open, me = myDisplay();
+    sec(box, '今の人生');
+    if (c.albumMeErr) note(box, c.albumMeErr).classList.add('warn');
+    var g = grp(box), mv = S4.albumLifeView(c.albumMe, o.calendar, me);
+    if (!mv) row(g, { label: c.albumMeLoading ? '読み込み中…' : 'アルバムを読む', disabled: !!c.albumMeLoading, onClick: function () { s4Load('album_get', {}, 'albumMe', 'album'); } });
+    else row(g, { label: mv.visible ? mv.name : (o.character ? o.character.name : '今の人生'), tall: true,
+      sub: mv.visible ? [mv.lifeText, mv.items.length + '件', mv.visName].filter(Boolean).join('・') : mv.emptyText, onClick: function () { go('albumLife', 'me'); } });
+    var b = S4.brief(o), lid = b ? b.lineageId : null;
+    if (lid) {
+      sec(box, '家系' + (o.character && o.character.familyName ? '（' + o.character.familyName + '家）' : ''));
+      if (c.albumLinErr) note(box, c.albumLinErr).classList.add('warn');
+      var lv = S4.albumLineageView(c.albumLin, me), g2 = grp(box);
+      if (!lv) row(g2, { label: c.albumLinLoading ? '読み込み中…' : '家系のアルバムを読む', disabled: !!c.albumLinLoading, onClick: function () { s4Load('album_get', { lineageId: lid }, 'albumLin', 'album'); } });
+      else {
+        if (!lv.lives.length) row(g2, { label: lv.emptyText });
+        lv.lives.forEach(function (x) { row(g2, { label: x.gen + '代目 ' + x.name, sub: x.sub, tall: true, cls: x.mine ? 'mine' : null, onClick: function () { go('albumLife', 'lin:' + x.idx); } }); });
+        if (lv.hiddenText) note(box, lv.hiddenText);
+      }
+    } else note(box, '家系は、孤児や転生した人が結婚して家名を決めてから数えます。');
+    infoBox(box, 'アルバムの決まり', S4.ALBUM_NOTES);
+  }
+  function renderAlbumLife(box, arg) {
+    var c = s4c(), o = state.open, key = albumErrKey(arg), v = S4.albumLifeView(albumSrc(arg), o.calendar, myDisplay());
+    if (c[key + 'Err']) note(box, c[key + 'Err']).classList.add('warn');
+    if (!v) {
+      if (c[key + 'Loading']) note(box, '読み込み中…');
+      else if (arg === 'me') s4Missing(box, 'albumMe', 'アルバムを読む', function () { s4Load('album_get', {}, 'albumMe', 'album'); });
+      else note(box, 'このアルバムは読めませんでした。');
+      return;
+    }
+    if (!v.visible) { note(box, v.emptyText); return; }
+    var cover = el('div', 'alb-cover');
+    cover.appendChild(el('p', 'alb-name', v.name));
+    cover.appendChild(el('p', 'mut', [v.lifeText, v.owner, v.mine ? v.visName : null].filter(Boolean).join('・')));
+    box.appendChild(cover);
+    if (!v.items.length) note(box, v.emptyText);
+    var g = grp(box, 'gap alb-list');
+    v.items.forEach(function (it) {
+      var tr = textRow(g, it.when + (it.label ? '　' + it.label : ''), it.text);
+      tr.classList.add(it.big ? 'alb-big' : 'alb-small');
+      if (it.kind) tr.classList.add('alb-' + it.kind);
+      if (it.vis) visEventRow(tr, it.vis, it.big ? 'good' : null);
+    });
+    if (v.droppedText) note(box, v.droppedText);
+    if (v.mine && (arg === 'me' || /^lin:/.test(String(arg)))) albumVisForm(box, v, arg);
+  }
+  function setLocalVis(charId, vis) {
+    var c = s4c();
+    if (c.albumMe && c.albumMe.life && c.albumMe.life.charId === charId) c.albumMe.life.visibility = vis;
+    if (c.albumLin && Array.isArray(c.albumLin.lives)) c.albumLin.lives.forEach(function (x) { if (x && x.life && x.life.charId === charId) x.life.visibility = vis; });
+  }
+  function albumVisForm(box, v, arg) {
+    var c = s4c(), draft = c.visDraft && c.visDraft.arg === arg ? c.visDraft.v : v.visibility;
+    sec(box, '公開の設定');
+    box.appendChild(segEl('alb-vis-seg', S4.ALBUM_VIS.map(function (x) { return { id: x.id, label: x.label, on: x.id === draft }; }), function (id) { c.visDraft = { arg: arg, v: id }; renderScroll(); }));
+    var lab = (S4.ALBUM_VIS.filter(function (x) { return x.id === draft; })[0] || {}).label || '';
+    var p = padBox(box, 'stack');
+    var b = btn(draft === v.visibility ? '今は「' + v.visName + '」です' : '「' + lab + '」にする', function () {
+      var params = S4.albumVisParams(v.charId, draft, v.lifeNumber);
+      if (!params) return;
+      s4Do('album_visibility', params, 'album', function (r) { setLocalVis(r.charId || v.charId, r.visibility || draft); c.visDraft = null; toast(S4.albumVisDoneText(r)); });
+    }, 'pri');
+    b.disabled = state.acting || draft === v.visibility;
+    p.appendChild(b);
+    note(box, '公開：だれでも見られます。フレンドだけ：フレンドの人だけ。非公開：自分だけ。');
+  }
+
+  /* ---- 年代記（段階④：一番乗り・ランキングの行、時刻の順で前を読む） ---- */
+  function chronOlder() {
+    var c = s3c(), tie = !!c.chronTie;
+    var params = S4 ? S4.chroniclePageParams(c.chron, tie) : { before: c.chron && c.chron.length ? c.chron[c.chron.length - 1].n : null };
+    return s3Load('chronicle_list', params, 'chron', function (res, prev) {
+      if (!S4) { var add0 = res && Array.isArray(res.entries) ? res.entries : [], m0 = W.mergeChronicle(prev, add0); if (m0.length === (prev || []).length) s3c().chronDone = true; return m0; }
+      var a = S4.chronicleAfterPage(prev, res, tie), cc = s3c();
+      if (res && Array.isArray(res.firsts)) cc.chronFirsts = res.firsts;
+      if (S4.isChronicle4(res)) cc.chron4 = true;
+      cc.chronTie = a.retryTie;
+      if (a.done) cc.chronDone = true;
+      return a.list;
+    }).then(function () { var cc = s3c(); if (cc.chronTie && !cc.chronDone && onPage('chronicle')) return chronOlder(); });
+  }
+  function renderChronicle4(box, c) {
+    var v = S4.chronicle4View(c.chron, state.open.calendar, c.chronFilter || 'all', E);
+    box.appendChild(segEl('chron-seg', v.filters, function (id) { c.chronFilter = id; renderScroll(); }));
+    if (c.chronFirsts) { var gF = grp(box, 'gap'); var fv = S4.firstsView(c.chronFirsts, state.open.calendar); row(gF, { label: '一番乗りの一覧', value: fv ? fv.takenText.replace('記録された一番乗り ', '') : '', onClick: function () { go('firsts'); } }); }
+    if (!v.items.length) note(box, v.emptyText);
+    var g = grp(box, 'gap chron-list');
+    v.items.forEach(function (it) {
+      var tr = textRow(g, it.when, it.text);
+      if (it.cls) tr.classList.add(it.cls);
+      if (it.mine) { tr.classList.add('chron-mine'); tr.appendChild(el('span', 'mut chron-mine-l', it.mineText)); }
+      if (it.kind === 'first') visThumb(tr, ['evc:growth'], 'vis-ev-pic', true, 0.5, true);
+    });
+  }
+  function renderFirsts(box) {
+    var c = s3c(), v = S4 ? S4.firstsView(c.chronFirsts, state.open.calendar) : null;
+    if (!v) { if (c.chronFErr) note(box, c.chronFErr).classList.add('warn'); else note(box, state.acting ? '読み込み中…' : '一番乗りの一覧は、年代記を開くと読めます。'); return; }
+    var head = el('div', 'tower-head');
+    head.appendChild(el('p', 'mut', '世界でただ1人'));
+    head.appendChild(el('p', 'tower-floor', v.takenText));
+    box.appendChild(head);
+    if (!v.rows.length) note(box, v.emptyText);
+    var g = grp(box, 'gap firsts-list');
+    v.rows.forEach(function (r) { row(g, { label: r.name, sub: [r.kindName, r.when].filter(Boolean).join('・') || null, tall: true, value: r.holderText, valueCls: r.taken ? (r.hidden ? 'mut' : null) : 'mut', cls: 'first-li' + (r.taken ? ' taken' : '') }); });
+    if (!v.openListed) note(box, 'まだだれも届いていない一番乗りは、今はこの一覧に出ません。');
+    infoBox(box, '一番乗りの決まり', v.notes);
+  }
+
+  /* ---- ランキング ---- */
+  function renderRankings(box) {
+    var nowP = S4.periodIdOf(Date.now());
+    var head = el('div', 'tower-head rank-head');
+    head.appendChild(el('p', 'mut', nowP < 0 ? '最初の集計' : '今の期間の締め'));
+    head.appendChild(el('p', 'tower-floor', W.dateTimeText(S4.periodEndMs(Math.max(0, nowP)), 540)));
+    box.appendChild(head);
+    sec(box, '部門');
+    var g = grp(box);
+    S4.RANK_CATEGORIES.forEach(function (cat) { row(g, { label: cat.name, sub: cat.unit, tall: true, cls: 'rank-cat', onClick: function () { go('rankingBoard', cat.id); } }); });
+    infoBox(box, 'ランキングの決まり', W.s4.rankingView({ category: 'merit', rows: [] }, E, Date.now(), '').notes);
+  }
+  function renderRankingBoard(box, cat) {
+    var c = s4c(), rk = c.rk || { cat: cat, scope: 'all', periodId: null };
+    var scopes = S4.rankScopes(rk.cat, E);
+    if (scopes.length > 1) {
+      var pick = function (id) { rk.scope = id; c.rank = null; rkLoad(); renderScroll(); };
+      [['all', 'continent'], ['race']].forEach(function (gps, i) {
+        var list = scopes.filter(function (s) { return gps.indexOf(s.group) >= 0; }).map(function (s) { return { id: s.id, label: s.label, on: s.id === rk.scope }; });
+        box.appendChild(segEl('rank-seg ' + (i ? 'rank-seg-race' : 'rank-seg-all'), list, pick));
+      });
+    }
+    if (c.rankErr) note(box, c.rankErr).classList.add('warn');
+    var v = S4.rankingView(c.rank, E, Date.now(), myDisplay(), rk.scope);
+    if (!v) { if (!c.rankErr) note(box, '読み込み中…'); else s4Missing(box, 'rank', 'もう一度読む', rkLoad); return; }
+    var head = el('div', 'tower-head rank-head');
+    head.appendChild(el('p', 'mut', v.closedText || '集計'));
+    head.appendChild(el('p', 'rank-title', v.title));
+    if (v.nextText) head.appendChild(el('p', 'mut', v.nextText));
+    box.appendChild(head);
+    var nav = el('div', 'school-act rank-nav');
+    var bp = miniBtn('‹ 前の期', function () { rk.periodId = v.prev; c.rank = null; rkLoad(); renderScroll(); });
+    bp.disabled = v.prev === null || !!c.rankLoading;
+    var bn = miniBtn('次の期 ›', function () { rk.periodId = v.next; c.rank = null; rkLoad(); renderScroll(); });
+    bn.disabled = v.next === null || !!c.rankLoading;
+    nav.appendChild(bp); nav.appendChild(bn);
+    if (rk.periodId !== null) nav.appendChild(miniBtn('いちばん新しい期', function () { rk.periodId = null; c.rank = null; rkLoad(); renderScroll(); }));
+    box.appendChild(nav);
+    if (v.empty) note(box, v.emptyText);
+    if (v.countText) sec(box, v.countText);
+    var g = grp(box, 'rank-list'), personal = !!(S4.rankCategory(v.category) || {}).personal;
+    v.rows.forEach(function (r) {
+      var link = personal && (r.kind === 'player' || r.npcId) ? function () { go('albumView', r.kind === 'player' ? 'p:' + r.name : 'npc:' + r.npcId); } : null;
+      var rr = row(g, { label: r.name, sub: r.titleText, tall: !!r.titleText, value: r.valueText, cls: 'rank-li' + (r.mine ? ' mine' : '') + (r.top ? ' top top' + r.place : '') + (r.kind === 'npc' ? ' npc' : ''),
+        onClick: link || undefined, chevron: false });
+      rr.insertBefore(el('span', 'rank-place', r.placeText), rr.firstChild);
+      if (r.valueFull) rr.title = r.valueFull;
+    });
+    if (v.meText) note(box, v.meText).classList.add('rank-me');
+    note(box, v.unitText + '。' + (personal ? '名前を押すと、その人のアルバム（公開しているとき）を見られます。' : ''));
+  }
+  /* ===== 12-24 段階④ ここまで ===== */
   var ROOT_RENDER = { home: renderHomeRoot, act: renderActRoot, battle: renderBattleRoot, fam: renderFamRoot, more: renderMoreRoot };
   var PAGE_RENDER = {
     pending: renderPending, offline: renderOffline, abilities: renderAbilities, records: renderRecords,
@@ -2431,7 +4685,17 @@
     // 12-20 段階② バッチ2
     schools: renderSchools, techniques: renderTechniques, masters: renderMasters, evolution: renderEvolution,
     // 12-20 段階② バッチ3
-    duel: renderDuel, duelSettings: renderDuelSettings, duelHistory: renderDuelHistory, guilds: renderGuilds
+    duel: renderDuel, duelSettings: renderDuelSettings, duelHistory: renderDuelHistory, guilds: renderGuilds,
+    // 12-20 段階③ まとまり①
+    profs: renderProfs, travel: renderTravel, worldMap: renderWorldMap, worldGoal: renderWorldGoal, chronicle: renderChronicle, guildGov: renderGuildGov, tax: renderTax,
+    // 12-23 段階③ まとまり②
+    towerWar: renderTowerWar, auctions: renderAuctions, craft: renderCraft, market: renderMarket, marketList: renderMarketList, trades: renderTrades,
+    // 12-23 段階③ まとまり③④
+    factions: renderFactions, wanted: renderWanted, raid: renderRaid, raidHistory: renderRaidHistory, guards: renderGuards, seize: renderSeize, war: renderWar,
+    totalWar: renderTotalWar, tournament: renderTournament, tournamentResults: renderTournamentResults,
+    // 12-24 段階④
+    titles: renderTitles, titleInfo: renderTitleInfo, album: renderAlbum, albumLife: renderAlbumLife, albumView: renderAlbumLife, firsts: renderFirsts,
+    rankings: renderRankings, rankingBoard: renderRankingBoard
   };
 
   /* ---------------- チャット（工程10：サーバー・大陸・フレンド。Supabase Realtime で新しい発言をすぐ受け取る） ----------------

@@ -186,6 +186,21 @@
 
   /* ---------- ホームに出す中身 ---------- */
   function fmtInt(n) { return typeof n === 'number' && isFinite(n) ? Math.floor(n).toLocaleString('ja-JP') : '—'; }
+  // 12-23 本人「桁が増えた時に文字が被らないようにして」：大きい数は万・億・兆で短く（切り捨て。持っている額より多く見せない）
+  //   100万未満はそのまま（999,999）／1億未満は「1,234万」／それ以上は「1.23億」「12.3億」「1,234億」、兆も同じ
+  function fmtShort(n) {
+    if (typeof n !== 'number' || !isFinite(n)) return '—';
+    var neg = n < 0, a = Math.floor(Math.abs(n)), out;
+    if (a < 1e6) out = a.toLocaleString('ja-JP');
+    else if (a < 1e8) out = Math.floor(a / 1e4).toLocaleString('ja-JP') + '万';
+    else {
+      var unit = a < 1e12 ? '億' : '兆', v = a / (unit === '億' ? 1e8 : 1e12);
+      if (v < 10) out = (Math.floor(v * 100) / 100) + unit;
+      else if (v < 100) out = (Math.floor(v * 10) / 10) + unit;
+      else out = Math.floor(v).toLocaleString('ja-JP') + unit;
+    }
+    return (neg ? '-' : '') + out;
+  }
   function fmt1(n) { return typeof n === 'number' && isFinite(n) ? (Math.round(n * 10) / 10).toFixed(1) : '—'; }
   function characterView(E, open) {
     var ch = open && open.character;
@@ -207,7 +222,8 @@
       var v = ch.abilities && ch.abilities[a.id] ? ch.abilities[a.id] : null;
       var cur = v ? v.cur : null, cap = v ? v.cap : null;
       var ratio = cur !== null && cap > 0 ? Math.max(0, Math.min(1, cur / cap)) : 0;
-      return { id: a.id, name: a.name, cur: cur, cap: cap, text: fmt1(cur) + ' / ' + fmt1(cap), ratio: ratio };
+      var shown = typeof E.displayAbility === 'function';
+      return { id: a.id, name: a.name, cur: cur, cap: cap, text: shown ? fmtInt(dAbil(E, cur)) + ' / ' + fmtInt(dAbil(E, cap)) : fmt1(cur) + ' / ' + fmt1(cap), ratio: ratio };
     });
     return { display: open.player ? open.player.display : ch.name, facts: facts, abilities: abilities,
       deathCause: ch.alive === false ? (ch.deathCause || '不明') : null };
@@ -252,6 +268,11 @@
 
   /* ---------- 12角形のレーダー（見本と同じ寸法：320×300、中心 160,150、半径 105、外周 = 160） ---------- */
   var RADAR = { width: 320, height: 300, cx: 160, cy: 150, r: 105, max: 160, labelGap: 22 };
+  // 12-24 伸びの改善（本人「数字を全部10倍」）：画面の数字は表示の物差し（能力の上限1万・戦力の上限100万）。
+  //   棒・輪・段階は技能の値（今の物差し）のまま。古い lib（displayAbility なし）では今までどおり
+  function dAbil(E, v) { return E && typeof E.displayAbility === 'function' ? E.displayAbility(v) : v; }
+  function dSkill(E, v) { return E && typeof E.legacyToNew === 'function' && typeof E.displayAbility === 'function' ? E.displayAbility(E.legacyToNew(v)) : v; }
+  function dPower(E, p) { return E && typeof E.displayPower === 'function' ? E.displayPower(p) : p; }
   function r1(x) { return Math.round(x * 10) / 10; }
   function radarPoint(i, n, radius) {
     var a = (-90 + i * 360 / n) * Math.PI / 180;
@@ -270,36 +291,38 @@
         var v = typeof it.value === 'number' && isFinite(it.value) ? Math.max(0, Math.min(it.value, RADAR.max)) : 0;
         return radarPoint(i, n, RADAR.r * v / RADAR.max).join(',');
       }).join(' '),
-      labels: items.map(function (it, i) { var p = radarPoint(i, n, RADAR.r + RADAR.labelGap); return { x: p[0], y: p[1], text: it.name + ' ' + fmtInt(it.value) }; })
+      labels: items.map(function (it, i) { var p = radarPoint(i, n, RADAR.r + RADAR.labelGap); return { x: p[0], y: p[1], text: it.name + ' ' + (typeof it.shown === 'number' ? fmtInt(it.shown) : fmtInt(it.value)) }; })
     };
   }
   // 技能（工程10からサーバーが character.skills に「技能の値＝今までの最高と受け継いだ値の高いほう」と段階を返す）。
   // 古い返事（skills なし）のときだけ今の能力の値で見る
-  function skillOf(ch, id) {
+  function skillOf(ch, id, E) {
     var sk = ch && ch.skills && ch.skills[id];
     var cur = ch && ch.abilities && ch.abilities[id] ? ch.abilities[id].cur : 0;
     if (sk && typeof sk.value === 'number') {
       var idx = typeof sk.stage === 'number' ? sk.stage : skillStage(sk.value).index;
       return { value: sk.value, index: idx, name: sk.name || SKILL_NAMES[idx], cur: cur, fromServer: true };
     }
-    var st = skillStage(cur);
-    return { value: cur, index: st.index, name: st.name, cur: cur, fromServer: false };
+    var lv = E && typeof E.newToLegacy === 'function' ? E.newToLegacy(cur) : cur; // 12-24：段階は今の物差しで（src の skillValues と同じ）
+    var st = skillStage(lv);
+    return { value: lv, index: st.index, name: st.name, cur: cur, fromServer: false };
   }
   // 能力を系統ごとに（棒の長さは 144＝伝説 を満タンにする）。段階・棒・数字は技能の値、cur は今の能力の値
   function abilityGroups(E, ch) {
     var groups = E.ABILITY_GROUPS.map(function (g) { return { id: g.id, name: g.name, items: [] }; });
     E.ABILITIES.forEach(function (a) {
-      var sk = skillOf(ch, a.id), v = sk.value;
+      var sk = skillOf(ch, a.id, E), v = sk.value;
       var g = groups.filter(function (x) { return x.id === a.group; })[0];
-      if (g) g.items.push({ id: a.id, name: a.name, value: v, valueText: fmtInt(v), stage: sk.name, stageIndex: sk.index,
-        cur: sk.cur, curText: fmtInt(sk.cur), fromServer: sk.fromServer,
+      if (g) g.items.push({ id: a.id, name: a.name, value: v, valueText: fmtInt(dSkill(E, v)), stage: sk.name, stageIndex: sk.index,
+        cur: sk.cur, curText: fmtInt(dAbil(E, sk.cur)), fromServer: sk.fromServer,
         ratio: Math.max(0, Math.min(1, v / SKILL_CUTS[SKILL_CUTS.length - 1])) });
     });
     return groups.filter(function (g) { return g.items.length; });
   }
   // レーダーの輪は技能の段階なので、点も技能の値で打つ
   function radarItems(E, ch) {
-    return E.ABILITIES.map(function (a) { return { name: a.name, value: skillOf(ch, a.id).value }; });
+    // 12-24：点は技能の値（今の物差し）、ラベルの数字（shown）は表示の物差し
+    return E.ABILITIES.map(function (a) { var v = skillOf(ch, a.id, E).value; return { name: a.name, value: v, shown: dSkill(E, v) }; });
   }
 
   /* ---------- 画面の行き先（下のタブ5つ＋その中のページ） ---------- */
@@ -345,6 +368,8 @@
     if (page === 'npc' && ctx.npcName) return ctx.npcName;
     if (page === 'item' && ctx.itemName) return ctx.itemName;
     if (page === 'shop' && ctx.continentName) return ctx.continentName + 'の店';
+    if (page === 'rankingBoard' && ctx.rankTitle) return ctx.rankTitle; // 12-24 段階④：部門と範囲
+    if ((page === 'albumLife' || page === 'albumView') && ctx.albumName) return ctx.albumName; // 12-24 段階④：その人生の名前
     return PAGES[page] ? PAGES[page].title : '';
   }
   // 上の帯：題・戻るボタンの文字（ページを開いていないときは null）
@@ -352,10 +377,10 @@
   //   戦力＝能力から出した強さの目安（塔の強さと同じ重み E.towerPower。装備・技は入っていない）。サーバーが power を返せばそれを使う
   function combatPowerOf(E, ch) {
     if (!ch) return null;
-    if (typeof ch.power === 'number') return Math.round(ch.power);
+    if (typeof ch.power === 'number') return Math.round(dPower(E, ch.power));
     if (!ch.abilities) return null;
     if (E && typeof E.towerPower === 'function') {
-      try { var v = E.towerPower(ch); if (isFinite(v)) return Math.round(v); } catch (e) { /* 下へ */ }
+      try { var v = E.towerPower(ch); if (isFinite(v)) return Math.round(dPower(E, v)); } catch (e) { /* 下へ */ }
     }
     var a = function (id) { return ch.abilities[id] ? ch.abilities[id].cur || 0 : 0; };
     var v2 = 0.40 * Math.max(a('str'), 0.8 * a('mag') + 0.2 * a('ctl')) + 0.15 * (a('agi') + a('sen')) / 2 +
@@ -366,7 +391,27 @@
     var ch = open && open.character;
     if (!ch) return null;
     var p = combatPowerOf(E, ch);
-    return { name: fullName(ch), silver: fmtInt(ch.money), power: p === null ? '—' : fmtInt(p) };
+    return { name: fullName(ch), silver: fmtShort(ch.money), silverFull: fmtInt(ch.money), power: p === null ? '—' : fmtShort(p), powerFull: p === null ? '—' : fmtInt(p) };
+  }
+  /* ---- 12-24 帯の印（仮）：手配の印・戦争の細い帯・正体が知られた（screens-needed.md 0-2。本人の確認待ちの仮の形） ----
+   * 返事に factions・war がない（古いサーバー）ときは何も出さない。戦力の数はここでは変えない */
+  function hudMarks(open, nowMs) {
+    var f = open && open.factions && typeof open.factions === 'object' ? open.factions : null;
+    var w = f && f.wanted && typeof f.wanted === 'object' ? f.wanted : null;
+    var lv = w && typeof w.level === 'number' && isFinite(w.level) ? Math.floor(w.level) : 0;
+    var tabOf = function (p, d) { return PAGES[p] && PAGES[p].tab ? PAGES[p].tab : d; };
+    var wanted = lv >= 1 ? { level: lv, text: '手配', page: 'wanted', tab: tabOf('wanted', 'act'),
+      label: '手配度' + lv + (w.name ? '（' + w.name + '）' : '') + '。懸賞金と手配書を開く' } : null;
+    var wr = open && open.war && typeof open.war === 'object' ? open.war : null, war = null;
+    if (wr && wr.phase === 'active') {
+      var lw = typeof wr.endMs === 'number' ? leftWord(wr.endMs, nowMs) : '';
+      war = { phase: 'active', text: '戦争中' + (lw ? '（' + lw + '）' : '') + '・物価と魔物が上がっています', page: 'war', tab: tabOf('war', 'battle') };
+    } else if (wr && wr.phase === 'soon') {
+      var ls = typeof wr.startMs === 'number' ? leftOf(wr.startMs, nowMs) : '';
+      war = { phase: 'soon', text: ls ? '戦争まで ' + (ls === 'まもなく' ? ls : 'あと' + ls) : '戦争がもうすぐ始まります', page: 'war', tab: tabOf('war', 'battle') };
+    }
+    var exposed = !!(f && f.exposed === true);
+    return { wanted: wanted, war: war, exposed: exposed, exposedText: exposed ? '正体が知られた：全ギルドの敵' : null, any: !!(wanted || war || exposed) };
   }
   function barInfo(ui, ctx) {
     var cur = uiCurrent(ui);
@@ -377,6 +422,7 @@
   // 上4割（演出の場所）に入るもの
   function stageLabel(ui) {
     var cur = uiCurrent(ui);
+    if (cur && S3_STAGE_LABELS[cur.page]) return S3_STAGE_LABELS[cur.page]; // 12-20 段階③ まとまり①
     if (cur && (cur.page === 'tower' || cur.page === 'hunt' || cur.page === 'boss' || cur.page === 'spar' || cur.page === 'duel')) return '戦闘が入る場所';
     if (cur && (cur.page === 'schools' || cur.page === 'techniques' || cur.page === 'masters')) return '道場の場面が入る場所';
     if (cur && cur.page === 'evolution') return '姿が入る場所';
@@ -436,18 +482,22 @@
     var elId = E && E.CONTINENT_ELEMENT ? E.CONTINENT_ELEMENT[c] : null;
     var elm = elId && E.ELEMENTS ? E.ELEMENTS.filter(function (x) { return x.id === elId; })[0] : null;
     var ws = open.worldState && open.worldState.continents ? open.worldState.continents[c] : (open.worldState ? open.worldState[c] : null);
+    var real = open.worldState && open.worldState.continent === c ? open.worldState : null; // 段階③の重い返事：自分の大陸だけの形 { continent, stageId, stageName, event, … }
+    if (real) ws = real;
     var stageName = null, level = null;
     if (ws) {
       stageName = ws.stageName || ws.name || WORLD_STAGE_NAMES[ws.stage] || WORLD_STAGE_NAMES[ws.stageId] || null;
-      level = typeof ws.level === 'number' ? ws.level : null;
+      if (!stageName && ws.stageId) stageName = STAGE_NAMES3[ws.stageId] || null;
+      level = typeof ws.level === 'number' ? ws.level : stageLevelOf(ws.stageId);
     }
-    var ev = open.world && open.world[c];
+    var ev = real ? real.event : (open.world && open.world[c]);
     return {
       name: continentNameOf(E, c),
       sub: [elm ? elm.name + '属性' : null, cont ? cont.terrain : null].filter(Boolean).join('・'),
       state: stageName, stateTone: level === null ? null : (level > 0 ? 'good' : (level < 0 ? 'bad' : null)),
       event: ev && ev.name ? ev.name : null,
-      eventText: ev && ev.name ? '出来事：' + ev.name : '目立った出来事なし'
+      eventText: ev && ev.name ? '出来事：' + ev.name : '目立った出来事なし',
+      priceText: open.prices && typeof open.prices.price === 'number' ? priceText(open.prices.price) : null
     };
   }
   // 上の絵の左上の暦（大陸は下の大陸の札に出すので入れない）
@@ -614,6 +664,7 @@
   var SPOUSE_KIND_LABELS = { player: 'プレイヤー', named: '街の人（ネームド）', normal: 'NPC' };
   // 孤児の引き取りと養子の銀貨（src/family.js の ADOPTION と同じ。テストで照らす）。贈り物の値段（src/npcs.js の giftPrice）
   // 12-20 銀貨10倍（SILVER_SCALE = 10）：800→8,000・1,200→12,000、贈り物 20→200 ×(階級+1)²
+  // 12-24 伸びの改善の「銀貨をさらに10倍」（80,000・120,000・贈り物 2,000×(階級+1)²）は、サーバーの反映と同じときに当てる（今のサーバーは SILVER_SCALE=10）
   var ADOPTION_COST = 8000, ADOPTION_HEIR_EXTRA = 12000;
   function giftPrice(rank) { return Math.round(200 * (rank + 1) * (rank + 1)); }
   function childId(c, i) { return c.childId || ('c' + (i + 1)); }
@@ -1133,9 +1184,9 @@
     if (!t || typeof t.balance !== 'number') return null;
     var pm = typeof t.payoutMult === 'number' && isFinite(t.payoutMult) ? t.payoutMult : 1;
     var full = pm >= 0.995;
-    return { label: contName(E, t.continent) + 'の金庫', value: '銀貨 ' + fmtInt(t.balance), balance: t.balance, payoutMult: pm, low: !full,
+    return { label: contName(E, t.continent) + 'の金庫', value: '銀貨 ' + fmtShort(t.balance), valueFull: '銀貨 ' + fmtInt(t.balance), balance: t.balance, payoutMult: pm, low: !full,
       multText: full ? '報酬は満額' : '報酬は' + Math.round(pm * 100) + '%に減っています',
-      text: contName(E, t.continent) + 'の金庫 銀貨' + fmtInt(t.balance) + '・' + (full ? '報酬は満額' : '報酬' + Math.round(pm * 100) + '%') };
+      text: contName(E, t.continent) + 'の金庫 銀貨' + fmtShort(t.balance) + '・' + (full ? '報酬は満額' : '報酬' + Math.round(pm * 100) + '%') };
   }
   function starterView(open) {
     var s = open && open.starter;
@@ -1709,8 +1760,2101 @@
     return { lines: lines, warning: hv && hv.blockedText ? hv.blockedText : null, protectedText: dv ? dv.protectedText : null, stage2: hasStage2(open) };
   }
 
+
+  /* ---------- 12-20 段階③ まとまり①：職業・旅（港と通行証）・世界情勢の地図と年代記・ギルドの治め方・税と物価 ----------
+   * 値はすべてサーバーの返事（prof_list・travel_status・world_map・world_goal・chronicle_list・guild_gov・tax_preview の result と、
+   * 重い操作の返事に毎回入る prof・travel・worldState・prices・guildGov）。計算はサーバー。ここは見せ方だけ。
+   * サーバーが決める額（通行証の代金・税のかからない額など）は、返事の値だけを出す（ここに数字を書かない）。
+   */
+  var STAGE_LEVELS = { blessed: 3, bountiful: 2, prosperous: 1, peaceful: 0, uneasy: -1, turmoil: -2, ruin: -3, ruined: -3 };
+  var STAGE_NAMES3 = { blessed: '天恵', bountiful: '豊穣', prosperous: '繁栄', peaceful: '平穏', uneasy: '不穏', turmoil: '混乱', ruin: '荒廃', ruined: '荒廃' };
+  var STAGE_NOTES = ['天恵・豊穣・繁栄：物価が安く、報酬が多い', '平穏：ふつう', '不穏・混乱・荒廃：物価が高く、魔物が強い'];
+  var PROF_NOTES = ['本業1つ・副業1つ。副業は上がるのが遅い', '乗り換えても前の職業の階級は残ります', '階級5からは昇格の依頼が要ります', '子孫には階級−2で受け継ぎます'];
+  var PROF_GROUP_ORDER = ['集める', '作る', '売る', '商い', '仕える'];
+  var SLOT_NAMES3 = { main: '本業', side: '副業' };
+  var PASSPORT_VIA = { profession: '職業の階級', faction: '勢力の階級', merit: '功績', reissue: '取り直し' };
+  var TRAVEL_NOTES = ['移ると、今の大陸の依頼・塔の点・店は移った先のものになります', '手配度3（指名手配）からは通行証が出ず、更新もできません', '盗賊は通行証も通行料もいらない（盗賊ギルドの道を使う）'];
+  var GOV_SLOTS = [
+    { slot: 'deputy1', key: 'deputy0', name: 'ギルド副長' }, { slot: 'deputy2', key: 'deputy1', name: 'ギルド副長' },
+    { slot: 'tower', key: 'tower', name: '幹部責任者（塔）' }, { slot: 'craft', key: 'craft', name: '幹部責任者（職人）' },
+    { slot: 'battle', key: 'battle', name: '幹部責任者（戦い）' }
+  ];
+  var GOV_SLOT_NAMES = { leader: 'ギルド長', deputy0: 'ギルド副長', deputy1: 'ギルド副長', tower: '幹部責任者（塔）', craft: '幹部責任者（職人）', battle: '幹部責任者（戦い）' };
+  var POLICY_AREAS = [
+    { area: 'members', name: 'メンバーの出入り', owner: 'deputy' }, { area: 'quests', name: '依頼の受け方', owner: 'deputy' },
+    { area: 'tower', name: '塔', owner: 'tower' }, { area: 'craft', name: '職人', owner: 'craft' }, { area: 'battle', name: '戦い', owner: 'battle' }
+  ];
+  var POLICY_VALUE_NAMES = {
+    members: { open: 'だれでも入れる', approve: '長か副長が認めた人だけ' },
+    quests: { balanced: 'ふつう', safe: '危なくないもの', bold: '報酬の大きいもの' },
+    tower: { home: '地元を守る', attack: 'よその塔をねらう', maze: '迷宮を登る', balanced: 'まんべんなく' },
+    craft: { balanced: 'まんべんなく', weapons: '武器', armor: '防具', trade: '売る' },
+    battle: { balanced: 'まんべんなく', defend: '護衛', hunt: '魔物狩り', duel: '決闘' }
+  };
+  var PROPOSAL_KIND_NAMES = { dismiss: '役職の解除', auction_counter: '競りでの対抗（上限を決める）', guard: '護衛を出す（ギルド資産から）', set_tax: '税率を変える',
+    set_dues: '職業の納めの率を変える', set_stall: '市場の場所代の率を変える', set_toll: '通行料を変える' };
+  // 申し出の入力（unit：percent＝％で入れて割合で送る、silver＝銀貨の整数、target＝名前#番号）
+  var PROPOSAL_FORMS = [
+    { kind: 'set_dues', label: '職業の納めの率', unit: 'percent', key: 'rate' },
+    { kind: 'set_toll', label: '通行料', unit: 'silver', key: 'amount' },
+    { kind: 'set_stall', label: '市場の場所代の率', unit: 'percent', key: 'rate' },
+    { kind: 'set_tax', label: '税率（プレイヤー・ギルド）', unit: 'tax' },
+    { kind: 'guard', label: '護衛を出す予算', unit: 'silver', key: 'amount' },
+    { kind: 'auction_counter', label: '競りでの対抗の上限', unit: 'silver', key: 'limit' },
+    { kind: 'dismiss', label: '役職の解除', unit: 'target', key: 'target' }
+  ];
+  var LEDGER_IN_NAMES = { dues: '職業の納め', toll: '通行料', market: '市場の場所代', master: '師匠の謝礼', donation: '寄付', recovery: '立て直し', other: 'そのほか' };
+  var LEDGER_OUT_NAMES = { tax: '税', tournament: '闘技大会', guard: '護衛', war: '総力戦で奪われた', auction: '競りの支払い', other: 'そのほか' };
+  var GOV_NOTES = ['申し出は役職の6人中3人の承認で通ります', '長が転生するとギルドは競りに出ます', '子孫に移ると子孫がそのまま長です'];
+  var TAX_EXEMPT = { dead: '亡くなっています', thief: '盗賊ギルドの人は税がかかりません', sleeping: '眠っているあいだは税がかかりません',
+    newcomer: '始めたばかりの間は税がかかりません', small: '税がかかるほどの銀貨を持っていません' };
+  var TAX_NOTES = ['税は毎日 日本時間0時（ゲーム3年ごと）にかかります', '率は、その大陸の塔を持つギルドが決めます', '安い大陸で買って高い大陸で売るともうかります（両替はありません）'];
+  var S3_EVENT_FALLBACK = { prof_rank_up: '職業の階級が上がった。', prof_quest: '昇格の依頼のことがあった。', passport_expired: '通行証の期限が切れた。',
+    tax_paid: '税を納めた。', world_stage: '大陸の情勢が変わった。', world_event: '大陸で出来事があった。' };
+  var S3_ERRORS = {
+    not_available: 'この機能はまだ使えません',
+    unknown_profession: 'その職業はありません', not_adult: '職業に就けるのは成人の儀のあとです', stat_short: '能力が足りません',
+    already: 'もうその職業にしています', bad_slot: '本業か副業を選んでください', empty: '職業に就いていません',
+    no_quest: '今は昇格の依頼が来ていません', cannot_join: 'その職業には就けません', same_job: 'もうその職業にしています', no_slot: '空いている枠がありません',
+    no_passport: '通行証がありません', passport_expired: '通行証の期限が切れています。取り直してください', expired: '期限が切れています',
+    not_eligible: '通行証の条件が足りません', wanted: '手配されているので通行証が出ません', wanted_refused: '手配されているので通行証が出ません',
+    too_early: 'まだ更新できません', already_valid: 'もう使える通行証があります', no_money: '銀貨が足りません',
+    same_continent: 'もうその大陸にいます', unknown_continent: 'その大陸はありません', not_at_port: '港にいません',
+    bad_amount: '額を決めてください',
+    no_guild: 'ギルドに入っていません', not_leader: 'ギルド長だけができます', no_permission: 'その役職ではできません',
+    has_role: 'その人はもう役職についています', not_member: 'そのギルドの人ではありません', no_role: '役職についていません',
+    unknown_slot: 'その役職はありません', unknown_proposal: 'その申し出は見つかりません', closed: 'その申し出はもう終わっています',
+    out_of_bounds: '決められる範囲の外です', over_assets: 'ギルド資産より多くは出せません', already_approved: 'もう承認しています',
+    banned_from_leader: '退任したばかりなので、しばらく長になれません', leader: 'ギルド長はこの操作ができません',
+    unknown_area: 'その方針はありません', unknown_value: 'その選び方はありません', unknown_kind: 'その申し出はありません',
+    bad_rates: '税率を決めてください', dead: '亡くなった人は選べません'
+  };
+  // サーバーの日本語の文に、数字や範囲が入っているもの（文をそのまま出す）
+  var S3_PASS = { stat_short: 1, not_eligible: 1, too_early: 1, no_money: 1, out_of_bounds: 1, has_role: 1, no_permission: 1, over_assets: 1,
+    leader: 1, not_adult: 1, already: 1, wanted: 1, passport_expired: 1, banned_from_leader: 1, not_member: 1, bad_amount: 1 };
+  function s3ErrorMessage(code, message, status, area) {
+    if (area) { var am = areaErrorMessage(area, code, message, status); if (am) return am; } // 12-23 段階③ まとまり②：塔・競り・作る・市場・トレード
+    if (code && S3_PASS[code] && hasJa(message)) return String(message).replace(/。$/, '');
+    if (code && S3_ERRORS[code]) return S3_ERRORS[code];
+    if (hasJa(message) && status && status < 500) return String(message).replace(/。$/, '');
+    return apiErrorMessage2(code, message, status);
+  }
+  // 段階③ まとまり①の返事か（重い返事のどれかがあれば）。古い返事なら新しい行を出さない
+  function hasStage3(open) {
+    if (!open) return false;
+    return ['prof', 'travel', 'worldState', 'prices', 'guildGov'].some(function (k) { return open[k] !== undefined; });
+  }
+  function multText(x) { return typeof x === 'number' && isFinite(x) ? '×' + (Math.round(x * 100) / 100).toFixed(2) : '—'; }
+  function pctText(x) {
+    if (typeof x !== 'number' || !isFinite(x)) return '—';
+    var v = Math.round(x * 1000) / 10;
+    return (v === Math.round(v) ? String(v) : v.toFixed(1)) + '%';
+  }
+  function priceText(mult) { return typeof mult === 'number' && isFinite(mult) ? '物価 ' + multText(mult) : null; }
+  function stageLevelOf(id, level) { return typeof level === 'number' ? level : (id in STAGE_LEVELS ? STAGE_LEVELS[id] : null); }
+  function stageTone(level) { return typeof level !== 'number' ? null : (level > 0 ? 'good' : (level < 0 ? 'bad' : null)); }
+  // 長い残り時間：「3日4時間」（1日より短いときは fmtLeft）
+  function longLeftText(ms) {
+    if (typeof ms !== 'number' || !isFinite(ms)) return '';
+    if (ms < 24 * 3600 * 1000) return fmtLeft(ms);
+    var h = Math.floor(ms / 3600000), d = Math.floor(h / 24), r = h % 24;
+    return d + '日' + (r ? r + '時間' : '');
+  }
+  // ゲームの年数 → 現実の時間（1年＝8時間）
+  function realOfYears(y) {
+    if (typeof y !== 'number' || !isFinite(y)) return '';
+    var h = Math.max(0, y) * REAL_HOURS_PER_YEAR;
+    if (h < 24) return '現実' + Math.round(h) + '時間';
+    var d = Math.round(h / 24 * 10) / 10;
+    return '現実' + (d === Math.round(d) ? String(d) : d.toFixed(1)) + '日';
+  }
+  function guildNameOf(id) { return id ? (GUILD_NAMES[id] || String(id)) : ''; }
+  function payToText(pt, E) {
+    if (!pt || !pt.kind) return '—';
+    if (pt.kind === 'guild') return guildNameOf(pt.id) + 'へ';
+    if (pt.kind === 'treasury') return (pt.id ? contName(E, pt.id) + 'の' : '') + '大陸の金庫へ';
+    return String(pt.kind);
+  }
+
+  /* ---- 職業 ---- */
+  function profNameOf(res, id) {
+    var p = res && Array.isArray(res.professions) ? res.professions.filter(function (x) { return x && x.id === id; })[0] : null;
+    return p && p.name ? p.name : (id ? PROF_NAMES[id] || String(id) : '');
+  }
+  // 行動タブの行（重い返事の prof：{ main, side, mainRank, sideRank, offer }）
+  function profRowValue(open, profs) {
+    var p = open && open.prof;
+    if (open && !('prof' in open)) return null;
+    if (!p || (!p.main && !p.side)) return 'なし';
+    var nm = function (id) { return profs ? profNameOf(profs, id) : PROF_NAMES[id] || String(id); };
+    return [p.main ? nm(p.main) + ' ' + (p.mainRank || 1) : null, p.side ? nm(p.side) + ' ' + (p.sideRank || 1) : null].filter(Boolean).join('・');
+  }
+  var PROF_NAMES = { hunter: '狩人', miner: '鉱夫', herbalist: '薬草採り', blacksmith: '鍛冶師', armorer: '防具師', jeweler: '細工師', alchemist: '錬金術師',
+    merchant: '商人', carrier: '運び屋', scholar: '学者', priest: '神官', guard: '守衛' };
+  // 保留の選択肢の中の昇格の依頼（id 'prof_quest'）
+  function profQuestPending(open) {
+    var st = open && open.status;
+    return ((st && st.pending) || []).filter(function (x) { return x && x.id === 'prof_quest'; })[0] || null;
+  }
+  function profNextText(n) {
+    if (!n) return null;
+    if (n.max) return '最高の階級です';
+    var parts = [];
+    if (typeof n.expNeed === 'number') parts.push('経験 ' + num1(n.exp) + '/' + num1(n.expNeed) + (n.expOk ? ' ✓' : ''));
+    if (typeof n.statNeed === 'number') parts.push('能力 ' + Math.floor(n.stat || 0) + '/' + n.statNeed + (n.statOk ? ' ✓' : ''));
+    if (n.needQuest) parts.push('昇格の依頼が要る');
+    if (!parts.length) return typeof n.rank === 'number' ? '次は階級' + n.rank : null;
+    return '階級' + n.rank + 'へ：' + parts.join('・');
+  }
+  // prof_list の result（と prof_take などの result.prof）→ 画面
+  function professionsView(res, open, E) {
+    if (!res || typeof res !== 'object' || !Array.isArray(res.professions)) return null;
+    var list = res.professions.filter(function (p) { return p && p.id; });
+    var groups = [];
+    list.forEach(function (p) {
+      var gname = p.group ? String(p.group) : 'そのほか';
+      var g = groups.filter(function (x) { return x.name === gname; })[0];
+      if (!g) { g = { name: gname, items: [] }; groups.push(g); }
+      var n = p.next || null, rank = typeof p.rank === 'number' ? p.rank : 0;
+      var expRatio = n && !n.max && typeof n.expNeed === 'number' && n.expNeed > 0 ? Math.max(0, Math.min(1, (n.exp || 0) / n.expNeed)) : (n && n.max ? 1 : 0);
+      var marks = [];
+      if (p.favoredByGuild) marks.push('ギルドの得意');
+      if (p.favoredByRace) marks.push('種族の得意');
+      g.items.push({ id: p.id, name: p.name || PROF_NAMES[p.id] || p.id, abilitiesText: (p.abilities || []).map(function (a) { return abilName(E, a); }).join('・'),
+        slot: p.slot || null, slotName: p.slot ? SLOT_NAMES3[p.slot] || p.slot : null, rank: rank, rankText: rank > 0 ? '階級' + rank : (p.carry ? '前の階級' + p.carry : 'まだ'),
+        expRatio: expRatio, nextText: profNextText(n), canJoin: p.canJoin !== false, whyText: p.canJoin === false ? (p.why ? String(p.why).replace(/。$/, '') : '就けません') : null,
+        carryText: p.carry && !rank ? '前の人生の階級' + p.carry + 'から始められます' : null, marks: marks });
+    });
+    groups.sort(function (a, b) {
+      var ia = PROF_GROUP_ORDER.indexOf(a.name), ib = PROF_GROUP_ORDER.indexOf(b.name);
+      return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
+    });
+    var byId = {};
+    list.forEach(function (p) { byId[p.id] = p; });
+    var slotText = function (id) { if (!id) return 'なし'; var p = byId[id]; return (p && p.name ? p.name : PROF_NAMES[id] || id) + (p && p.rank ? '（階級' + p.rank + '）' : ''); };
+    var offer = res.offer && typeof res.offer === 'object' ? res.offer : null, pend = profQuestPending(open);
+    return {
+      mainText: slotText(res.main), sideText: slotText(res.side), hasAny: !!(res.main || res.side), main: res.main || null, side: res.side || null,
+      traitText: res.trait && res.trait.name ? res.trait.name + (res.trait.text ? '：' + res.trait.text : '') : null,
+      offer: offer || pend ? { title: (offer && offer.name) || (pend && pend.title) || '昇格の依頼', text: pend && pend.text ? String(pend.text) : null,
+        leftText: pend && typeof pend.expiresAtMs === 'number' && open && typeof open.nowMs === 'number' ? fmtLeft(Math.max(0, pend.expiresAtMs - open.nowMs)) : null,
+        profName: offer && offer.profession ? slotText(offer.profession).replace(/（.*$/, '') : null, rank: offer ? offer.rank : null } : null,
+      groups: groups, notes: PROF_NOTES.slice()
+    };
+  }
+
+  /* ---- 旅（港と通行証） ---- */
+  function travelRowValue(open) {
+    if (!open || !('travel' in open)) return null;
+    var t = open.travel;
+    if (!t) return '—';
+    if (t.passport && t.valid) return '通行証あり';
+    if (t.passport) return '通行証の期限切れ';
+    return t.freeMoveLeft ? '無料の移動が1回' : '通行証なし';
+  }
+  // travel_status の result → 画面。ch は今のキャラ（今いる大陸）
+  function travelView(res, ch, E) {
+    if (!res || typeof res !== 'object') return null;
+    var pp = res.passport && typeof res.passport === 'object' ? res.passport : null;
+    var fees = res.fees || {}, elig = res.eligibility || {}, via = Array.isArray(elig.via) ? elig.via : [];
+    var here = ch ? ch.continent : null;
+    var passportText = !pp ? '持っていない' : (res.valid ? '使える' : '期限が切れている');
+    var lines = [];
+    if (pp && typeof pp.expiresYear === 'number') lines.push('期限 ' + yearText(pp.expiresYear) + (typeof res.yearsLeft === 'number' && res.yearsLeft > 0 ? '（あと' + res.yearsLeft + '年＝' + realOfYears(res.yearsLeft) + '）' : ''));
+    if (pp && pp.via) lines.push('出た条件 ' + (PASSPORT_VIA[pp.via] || pp.via));
+    if (!pp || !res.valid) lines.push(elig.ok ? '条件を満たしています（' + via.map(function (v) { return PASSPORT_VIA[v] || v; }).join('・') + '）' : '通行証の条件が足りません（職業の階級・勢力の階級・功績のどれか）');
+    if (res.wantedRefused) lines.push('手配度が高いので、通行証が出ません');
+    var tolls = res.tolls && typeof res.tolls === 'object' ? res.tolls : null;
+    var ports = Array.isArray(res.ports) ? res.ports : [];
+    var dests = ports.filter(function (p) { return p && p.continent; }).map(function (p) {
+      var t = tolls ? tolls[p.continent] : null;
+      return { continent: p.continent, name: contName(E, p.continent), portName: p.name || '', kind: p.kind || '', here: p.continent === here,
+        toll: t && typeof t.amount === 'number' ? t.amount : null, tollText: t && typeof t.amount === 'number' ? '銀貨' + fmtInt(t.amount) : null,
+        payToText: t ? payToText(t.payTo, E) : null };
+    });
+    var port = res.port && res.port.name ? res.port.name : null;
+    return {
+      passportText: passportText, lines: lines, hasPassport: !!pp, valid: !!res.valid,
+      canIssue: (!pp || !res.valid || !!res.reissueOnly) && !!elig.ok && !res.wantedRefused && !(pp && res.valid),
+      issueFee: pp && typeof fees.renew === 'number' ? fees.renew : (typeof fees.issue === 'number' ? fees.issue : null), // 期限切れの取り直しは更新料（サーバーの決まり） renewFee: typeof fees.renew === 'number' ? fees.renew : null,
+      canRenew: !!(pp && res.canRenew && !res.wantedRefused), freeMoveLeft: !!res.freeMoveLeft,
+      hereText: (here ? contName(E, here) : '') + (port ? '・' + port : ''), dests: dests, notes: TRAVEL_NOTES.slice()
+    };
+  }
+  // 移る前の確かめ（useFree：無料の移動を使う）
+  function travelConfirmText(dest, useFree) {
+    if (!dest) return '';
+    var cost = useFree ? '最初の人生の無料の移動を使います（通行料なし）。' : (dest.tollText ? '通行料' + dest.tollText + '（' + (dest.payToText || '') + '）。' : '');
+    var port = dest.portName && dest.portName.indexOf(dest.name) === 0 ? dest.portName : dest.name + 'の' + (dest.portName || '港');
+    return port + 'へ移ります。' + cost + '今の大陸の依頼・塔の点・店は移った先のものになります。';
+  }
+  function travelParams(to, useFree) { var p = { to: String(to) }; if (useFree === false) p.useFreeMove = false; return p; }
+  // travel の result → 知らせ（通行料は返事の toll を出す）
+  function travelDoneText(r, E) {
+    if (!r || !r.continent) return '移りました';
+    var t = contName(E, r.continent) + 'に移りました';
+    if (r.way === 'free') return t + '（無料の移動）';
+    if (typeof r.toll === 'number' && r.toll > 0) return t + '（通行料 銀貨' + fmtInt(r.toll) + '）';
+    return r.message ? String(r.message) : t;
+  }
+
+  /* ---- 世界情勢の地図・目標・年代記 ---- */
+  function eventLine(ev, nowMs) {
+    if (!ev || !ev.name) return null;
+    var left = typeof ev.endsAtMs === 'number' && typeof nowMs === 'number' ? longLeftText(Math.max(0, ev.endsAtMs - nowMs)) : '';
+    return (ev.good ? '良い出来事 ' : (ev.good === false ? '悪い出来事 ' : '')) + ev.name + (ev.sizeName ? '（' + ev.sizeName + '）' : '') + (left ? '・あと' + left : '');
+  }
+  function warText(war, brief, nowMs) {
+    var b = brief && typeof brief === 'object' ? brief : null;
+    if (b && b.phase === 'rest' && typeof b.restUntilMs === 'number') return '戦争のあとの休み あと' + longLeftText(Math.max(0, b.restUntilMs - nowMs));
+    var w = war && typeof war === 'object' ? war : (b ? { phase: b.phase === 'soon' ? 'pending' : b.phase, startMs: b.startMs, endMs: b.endMs } : null);
+    if (!w || !w.phase || w.phase === 'none' || w.phase === 'peace') return null;
+    if (w.phase === 'pending') return '戦争がせまっています' + (typeof w.startMs === 'number' ? '（始まりまで あと' + longLeftText(Math.max(0, w.startMs - nowMs)) + '）' : '');
+    if (w.phase === 'active') return '戦争中' + (typeof w.endMs === 'number' ? '（あと' + longLeftText(Math.max(0, w.endMs - nowMs)) + '）' : '');
+    return null;
+  }
+  // world_map の result → 画面。open は今の返事（自分の大陸・戦争の要点）
+  function worldMapView(res, open, E, nowMs) {
+    if (!res || typeof res !== 'object' || !Array.isArray(res.continents)) return null;
+    var mine = open && open.character ? open.character.continent : null;
+    var dm = res.demon && typeof res.demon === 'object' ? res.demon : null;
+    var conts = res.continents.filter(function (c) { return c && c.continent; }).map(function (c) {
+      var lv = stageLevelOf(c.stageId, c.level), g = c.event && c.event.goal ? c.event.goal : null;
+      return { id: c.continent, name: c.name || contName(E, c.continent), stageName: c.stageName || STAGE_NAMES3[c.stageId] || '—', level: lv, tone: stageTone(lv),
+        stageCls: lv === null ? 'lv-x' : 'lv' + (lv < 0 ? 'm' + (-lv) : lv), eventText: eventLine(c.event, nowMs) || '目立った出来事なし', hasEvent: !!(c.event && c.event.name),
+        goalRatio: g && g.target > 0 ? Math.max(0, Math.min(1, (g.progress || 0) / g.target)) : null,
+        goalText: g ? (g.done ? '目標を果たした' : 'みんなの目標 ' + num1(g.progress || 0) + '/' + num1(g.target)) : null,
+        residentsText: typeof c.residents === 'number' ? c.residents + '人' : null,
+        priceText: c.prices && typeof c.prices.price === 'number' ? '物価 ' + multText(c.prices.price) + '・報酬 ' + multText(c.prices.reward) : null,
+        mine: c.continent === mine };
+    });
+    return { continents: conts,
+      demon: dm && typeof dm.value === 'number' ? { value: dm.value, max: dm.max || 100, ratio: Math.max(0, Math.min(1, dm.value / (dm.max || 100))),
+        text: '魔王軍の勢力 ' + num1(dm.value) + '/' + (dm.max || 100) } : null,
+      warText: warText(res.war, open && open.war, nowMs), demonNote: 'MAXになると、次の昼12時から3日間 戦争になります', notes: STAGE_NOTES.slice() };
+  }
+  // 自分の大陸の情勢の行（ホームの「世界」）
+  function worldStateRowValue(open) {
+    var ws = open && open.worldState;
+    if (!ws || typeof ws !== 'object') return null;
+    return ws.stageName || STAGE_NAMES3[ws.stageId] || ''; // 出来事は上の大陸の札に出す（320px で行に収める）
+  }
+  // world_goal の result → 画面
+  function worldGoalView(res, E, nowMs) {
+    if (!res || typeof res !== 'object') return null;
+    var g = res.goal && typeof res.goal === 'object' ? res.goal : null;
+    var need = g && typeof g.need === 'number' ? g.need : null, have = g && typeof g.have === 'number' ? g.have : 0;
+    return { continentName: contName(E, res.continent), stageName: STAGE_NAMES3[res.stageId] || null, tone: stageTone(stageLevelOf(res.stageId)),
+      eventText: eventLine(res.event, nowMs), requests: (Array.isArray(res.requests) ? res.requests : []).map(function (r) { return r && r.name ? String(r.name) : String(r || ''); }).filter(Boolean),
+      goal: g ? { ratio: need > 0 ? Math.max(0, Math.min(1, have / need)) : 0, reached: !!g.reached,
+        text: g.reached ? 'みんなで目標を果たしました' : 'みんなであと' + num1(Math.max(0, (need || 0) - have)) + '点（' + num1(have) + '/' + num1(need) + '）' } : null };
+  }
+  // 寄付の額（入力の文字）→ { ok, amount } か { ok: false, error }
+  function donateParams(raw, money) {
+    var s = String(raw === undefined || raw === null ? '' : raw).replace(/[,，\s]/g, '').replace(/[０-９]/g, function (c) { return String.fromCharCode(c.charCodeAt(0) - 0xfee0); });
+    if (!/^[0-9]+$/.test(s)) return { ok: false, error: '寄付の額を数字で入れてください' };
+    var a = Math.floor(Number(s));
+    if (!(a > 0)) return { ok: false, error: '寄付の額を入れてください' };
+    if (typeof money === 'number' && a > money) return { ok: false, error: '手持ちの銀貨より多くは寄付できません' };
+    return { ok: true, amount: a };
+  }
+  function donateDoneText(r) {
+    if (!r || typeof r.amount !== 'number') return '寄付しました';
+    return '銀貨' + fmtInt(r.amount) + 'を寄付しました' + (typeof r.points === 'number' ? '（' + num1(r.points) + '点）' : '');
+  }
+  // 年代記の時刻 → 塔暦の年（今の返事の calendar から。ゲーム1年＝現実8時間、日本時間で数える）
+  function chronicleYear(atMs, calendar) {
+    if (typeof atMs !== 'number' || !calendar || typeof calendar.towerYear !== 'number' || typeof calendar.yearIndex !== 'number') return null;
+    var idx = Math.floor((atMs + 9 * 3600 * 1000) / (REAL_HOURS_PER_YEAR * 3600 * 1000));
+    return calendar.towerYear + (idx - calendar.yearIndex);
+  }
+  function mergeChronicle(list, add) {
+    var byN = {};
+    (list || []).concat(add || []).forEach(function (e) { if (e && typeof e.n === 'number') byN[e.n] = e; });
+    // 12-24 段階④：時刻の新しい順（段階④の行の通し番号は1兆から始まるので、番号では並べない）。時刻のない行は後ろ、同じ時刻は番号の大きいほうが先
+    var tm = function (e) { return typeof e.atMs === 'number' && isFinite(e.atMs) ? e.atMs : -Infinity; };
+    return Object.keys(byN).map(function (k) { return byN[k]; }).sort(function (a, b) { return (tm(b) - tm(a)) || (b.n - a.n); });
+  }
+  function chronicleView(entries, calendar, offsetMin) {
+    var list = (entries || []).filter(function (e) { return e && e.text; });
+    return { items: list.map(function (e) {
+      var y = chronicleYear(e.atMs, calendar);
+      return { n: e.n, when: y === null ? dateTimeText(e.atMs, offsetMin) : yearText(y), text: String(e.text), kind: e.kind || null };
+    }), oldest: list.length ? list[list.length - 1].n : null };
+  }
+
+  /* ---- ギルドの治め方 ---- */
+  function govRowValue(open) {
+    if (!open || !('guildGov' in open)) return null;
+    var g = open.guildGov;
+    if (!g) return open.guild && open.guild.guildId ? '' : null; // ギルドに入った直後（軽い操作の返事には要点がない）
+    return g.mySlot ? GOV_SLOT_SHORT[g.mySlot] || g.mySlot : '役職なし';
+  }
+  var GOV_SLOT_SHORT = { leader: 'ギルド長', deputy0: '副長', deputy1: '副長', tower: '幹部（塔）', craft: '幹部（職人）', battle: '幹部（戦い）' };
+  // 自分の役目でできること（サーバーの権限と同じ考え。最後はサーバーが確かめる）
+  function govPerms(slot) {
+    var isLeader = slot === 'leader', isDeputy = slot === 'deputy0' || slot === 'deputy1';
+    return { appoint: isLeader, kick: isLeader || isDeputy, propose: !!slot, approve: !!slot, resign: !!slot && !isLeader,
+      policy: function (owner) { return isLeader || (owner === 'deputy' ? isDeputy : slot === owner); } };
+  }
+  function proposalPayloadText(kind, p) {
+    p = p && typeof p === 'object' ? p : {};
+    if ((kind === 'set_dues' || kind === 'set_stall') && typeof p.rate === 'number') return pctText(p.rate);
+    if (kind === 'set_toll' && typeof p.amount === 'number') return '銀貨' + fmtInt(p.amount);
+    if (kind === 'guard' && typeof p.amount === 'number') return '銀貨' + fmtInt(p.amount);
+    if (kind === 'auction_counter' && typeof p.limit === 'number') return '上限 銀貨' + fmtInt(p.limit);
+    if (kind === 'set_tax' && p.rates) return ['playerTax' in p.rates ? 'プレイヤー ' + pctText(p.rates.playerTax) : null, 'guildTax' in p.rates ? 'ギルド ' + pctText(p.rates.guildTax) : null].filter(Boolean).join('・');
+    if (kind === 'dismiss') return p.target ? String(p.target) : (p.targetName ? String(p.targetName) : '');
+    return '';
+  }
+  function govView(g, E, nowMs) {
+    if (!g || typeof g !== 'object' || !g.guildId) return null;
+    var perms = govPerms(g.mySlot || null);
+    var owner = g.owner || {};
+    var ownerText = owner.kind === 'player' ? (owner.display || 'プレイヤー') : (owner.caretaker ? 'NPC（競りのあいだの代理）' : 'NPC（性格で治める）');
+    var deps = Array.isArray(g.deputies) ? g.deputies : [], offs = g.officers || {};
+    var roles = GOV_SLOTS.map(function (s) {
+      var holder = s.key === 'deputy0' ? deps[0] : (s.key === 'deputy1' ? deps[1] : offs[s.key]);
+      return { slot: s.slot, key: s.key, name: s.name, holder: holder || null, holderText: holder ? String(holder) : '空き', mine: g.mySlot === s.key };
+    });
+    var opts = g.policyOptions || {}, pols = g.policies || {};
+    var policies = POLICY_AREAS.map(function (a) {
+      var names = POLICY_VALUE_NAMES[a.area] || {}, list = Array.isArray(opts[a.area]) ? opts[a.area] : Object.keys(names);
+      return { area: a.area, name: a.name, value: pols[a.area] || null, valueName: pols[a.area] ? (names[pols[a.area]] || pols[a.area]) : '—',
+        canEdit: perms.policy(a.owner), options: list.map(function (v) { return { value: v, label: names[v] || v }; }) };
+    });
+    var wk = g.ledgerWeek && typeof g.ledgerWeek === 'object' ? g.ledgerWeek : null;
+    var kindLines = function (m, names) { return Object.keys(m || {}).filter(function (k) { return m[k]; }).map(function (k) { return { name: names[k] || k, value: '銀貨' + fmtInt(m[k]) }; }); };
+    var proposals = (Array.isArray(g.proposals) ? g.proposals : []).filter(function (p) { return p && p.id; }).map(function (p) {
+      var left = typeof p.expiresMs === 'number' && typeof nowMs === 'number' ? fmtLeft(Math.max(0, p.expiresMs - nowMs)) : '';
+      var pay = proposalPayloadText(p.kind, p.payload);
+      return { id: p.id, title: (p.kindName || PROPOSAL_KIND_NAMES[p.kind] || p.kind || '申し出') + (pay ? '：' + pay : ''),
+        sub: [p.by ? String(p.by) + 'の申し出' : null, typeof p.approvals === 'number' && typeof p.need === 'number' ? '承認 ' + p.approvals + '/' + p.need + '（あと' + Math.max(0, p.need - p.approvals) + '人）' : null,
+          left ? '期限 あと' + left : null].filter(Boolean).join('・'), approved: !!p.mine, canApprove: perms.approve && !p.mine };
+    });
+    return {
+      guildName: guildNameOf(g.guildId), ownerText: ownerText, mySlotText: g.mySlot ? GOV_SLOT_NAMES[g.mySlot] || g.mySlot : '役職なし', mySlot: g.mySlot || null,
+      roles: roles, perms: perms, policies: policies, proposals: proposals,
+      assetsText: typeof g.assets === 'number' ? '銀貨' + fmtInt(g.assets) + (typeof g.cap === 'number' ? '（上限 ' + fmtInt(g.cap) + '）' : '') : '—', duesText: pctText(g.duesRate),
+      week: wk ? { inLines: kindLines(wk.byKind && wk.byKind.in, LEDGER_IN_NAMES), outLines: kindLines(wk.byKind && wk.byKind.out, LEDGER_OUT_NAMES),
+        inText: '銀貨' + fmtInt(wk.in), outText: '銀貨' + fmtInt(wk.out), netText: (wk.net >= 0 ? '+' : '−') + '銀貨' + fmtInt(Math.abs(wk.net || 0)) + (typeof wk.netPct === 'number' ? '（' + fmtSigned(wk.netPct) + '%）' : '') } : null,
+      contribText: typeof g.myContribution === 'number' ? num1(g.myContribution) : null,
+      towersText: Array.isArray(g.towersHeld) && g.towersHeld.length ? g.towersHeld.map(function (c) { return contName(E, c); }).join('・') + 'の塔' : null,
+      auctionText: g.auction ? '競りに出ています' + (typeof g.auction.endMs === 'number' && typeof nowMs === 'number' ? '（あと' + fmtLeft(Math.max(0, g.auction.endMs - nowMs)) + '）' : '') : (g.auctionPending ? '競りに出る予定です' : null),
+      log: (Array.isArray(g.log) ? g.log : []).slice().reverse().map(function (x) { return { when: dateTimeText(x.atMs, 540), text: String(x.text || '') }; }),
+      forms: PROPOSAL_FORMS.slice(), notes: GOV_NOTES.slice()
+    };
+  }
+  function numIn(raw) {
+    var s = String(raw === undefined || raw === null ? '' : raw).trim().replace(/[,，\s]/g, '').replace(/[０-９．]/g, function (c) { return c === '．' ? '.' : String.fromCharCode(c.charCodeAt(0) - 0xfee0); }).replace(/[%％]$/, '');
+    return /^[0-9]+(\.[0-9]+)?$/.test(s) ? Number(s) : null;
+  }
+  // 申し出の入力 → { ok, params: { kind, payload } } か { ok: false, error }。raw = { value, value2 }
+  function proposeParams(kind, raw) {
+    var f = PROPOSAL_FORMS.filter(function (x) { return x.kind === kind; })[0];
+    if (!f) return { ok: false, error: 'その申し出はありません' };
+    raw = raw || {};
+    var payload = {};
+    if (f.unit === 'target') {
+      var t = parseFriendDisplay(raw.value);
+      if (!t.ok) return { ok: false, error: '相手を「名前#番号」で入れてください' };
+      payload.target = t.display;
+    } else if (f.unit === 'tax') {
+      var a = numIn(raw.value), b = numIn(raw.value2);
+      if (a === null && b === null) return { ok: false, error: '税率を％で入れてください' };
+      payload.rates = {};
+      if (a !== null) payload.rates.playerTax = Math.round(a * 10) / 1000;
+      if (b !== null) payload.rates.guildTax = Math.round(b * 10) / 1000;
+    } else {
+      var v = numIn(raw.value);
+      if (v === null || !(v > 0)) return { ok: false, error: f.unit === 'percent' ? '率を％で入れてください' : '額を数字で入れてください' };
+      payload[f.key] = f.unit === 'percent' ? Math.round(v * 10) / 1000 : Math.floor(v);
+    }
+    return { ok: true, params: { kind: kind, payload: payload } };
+  }
+  function appointParams(slot, raw) {
+    if (GOV_SLOTS.map(function (s) { return s.slot; }).indexOf(slot) < 0) return { ok: false, error: 'その役職はありません' };
+    if (raw === null) return { ok: true, params: { slot: slot, target: null } };
+    var t = parseFriendDisplay(raw);
+    if (!t.ok) return { ok: false, error: '相手を「名前#番号」で入れてください' };
+    return { ok: true, params: { slot: slot, target: t.display } };
+  }
+
+  /* ---- 税と物価 ---- */
+  function taxView(res, open, E, nowMs) {
+    if (!res || typeof res !== 'object') return null;
+    var pr = open && open.prices;
+    var lines = [];
+    if (typeof res.nextAtMs === 'number') lines.push({ label: '次の税', value: dateTimeText(res.nextAtMs, 540) + (typeof nowMs === 'number' ? '（あと' + fmtLeft(Math.max(0, res.nextAtMs - nowMs)) + '）' : '') });
+    if (typeof res.rate === 'number') lines.push({ label: '率', value: pctText(res.rate) });
+    if (!res.exempt && typeof res.base === 'number') lines.push({ label: '税がかかる銀貨', value: '銀貨' + fmtInt(res.base) });
+    lines.push({ label: '次にかかる税', value: res.exempt ? 'なし' : '銀貨' + fmtInt(res.amount) });
+    if (res.payTo) lines.push({ label: '納める先', value: payToText(res.payTo, E).replace(/へ$/, '') });
+    if (typeof res.paidTotal === 'number') lines.push({ label: 'これまでに納めた税', value: '銀貨' + fmtInt(res.paidTotal) });
+    var priceLines = pr && typeof pr === 'object' ? [{ label: '物価', value: multText(pr.price) }, { label: '報酬', value: multText(pr.reward) }, { label: '通行料', value: multText(pr.toll) }] : [];
+    return { lines: lines, exemptText: res.exempt ? (TAX_EXEMPT[res.exempt] || '税がかかりません') +
+        (res.exempt === 'newcomer' && typeof res.newcomerUntilMs === 'number' && typeof nowMs === 'number' ? '（あと' + longLeftText(Math.max(0, res.newcomerUntilMs - nowMs)) + '）' : '') : null,
+      priceLines: priceLines, continentName: open && open.character ? contName(E, open.character.continent) : '', notes: TAX_NOTES.slice(),
+      allowanceNote: '手持ちのうち一定の額までは税がかかりません（額はサーバーが決めます）' };
+  }
+  function s3EventText(e) { return e && !e.text && S3_EVENT_FALLBACK[e.type] ? S3_EVENT_FALLBACK[e.type] : null; }
+  // ページ・上の場所の文字・文のない知らせ（段階③ まとまり①）
+  PAGES.profs = { tab: 'act', title: '職業' };
+  PAGES.travel = { tab: 'act', title: '旅と通行証' };
+  PAGES.worldMap = { tab: 'home', title: '世界情勢の地図' };
+  PAGES.worldGoal = { tab: 'home', title: 'この大陸の目標' };
+  PAGES.chronicle = { tab: 'home', title: '年代記' };
+  PAGES.tax = { tab: 'home', title: '税と物価' };
+  PAGES.guildGov = { tab: 'more', title: 'ギルドの治め方' };
+  var S3_STAGE_LABELS = { profs: '仕事の場面が入る場所', travel: '港の場面が入る場所', guildGov: 'ギルドの場面が入る場所' };
+  Object.keys(S3_EVENT_FALLBACK).forEach(function (k) { if (!EVENT_FALLBACK[k]) EVENT_FALLBACK[k] = S3_EVENT_FALLBACK[k]; });
+  /* ---------- 段階③ まとまり① ここまで ---------- */
+  /* ---------- 12-23 段階③ まとまり②：塔の争い・競り・作る（職人）・市場と店・トレード ----------
+   * 値はすべてサーバーの返事（tower_war・auction_list・materials・craft_plan・market_browse・trade_list などの result と、
+   * 重い操作の返事に毎回入る towerWar・payoutsClaimed・tradesWaiting・gear.materialStacks）。計算はサーバー。ここは見せ方だけ。
+   * サーバーが決める額（最低価格・工房の代金・委託料・場所代など）は、返事の値だけを出す（ここに数字を書かない）。
+   */
+  // 装備の型（src/equipment.js の TEMPLATES の id・場所・名前の写し。作れる型の一覧を返す操作がないため。テストで写しが同じか確かめる）
+  var CRAFT_TEMPLATES = [
+    { id: 'sword', slot: 'weapon', name: '剣' }, { id: 'spear', slot: 'weapon', name: '槍' }, { id: 'bow', slot: 'weapon', name: '弓' },
+    { id: 'knuckle', slot: 'weapon', name: '拳具' }, { id: 'axe', slot: 'weapon', name: '斧' },
+    { id: 'plate', slot: 'armor', name: '重鎧' }, { id: 'leather', slot: 'armor', name: '革鎧' }, { id: 'robe', slot: 'armor', name: '法衣' },
+    { id: 'ring', slot: 'accessory', name: '指輪' }, { id: 'amulet', slot: 'accessory', name: '首飾り' }, { id: 'bracelet', slot: 'accessory', name: '腕輪' },
+    { id: 'belt', slot: 'accessory', name: '帯' },
+    { id: 'staff', slot: 'catalyst', name: '杖' }, { id: 'tome', slot: 'catalyst', name: '魔導書' }, { id: 'orb', slot: 'catalyst', name: '宝珠' }
+  ];
+  var CRAFT_SLOT_OF = { blacksmith: 'weapon', armorer: 'armor', jeweler: 'accessory', alchemist: 'catalyst' }; // src/stage3/crafting.js の MAKES
+  var ELEMENT_SLOTS = { weapon: 1, catalyst: 1 };                                                          // src/equipment.js の slotTakesElement
+  var CONTINENT_ELEMENTS = { aldia: 'light', silvan: 'water', grant: 'earth', zarga: 'wind', valka: 'fire', necroa: 'dark', celest: 'thunder' };
+  var TOWER_NOTES = ['塔の争いは隔週。日曜22時に締めて、点のいちばん多いギルドが塔の持ち主になります', '点は戦い・依頼・迷宮・寄付から。ログアウト中の点は少なめに入ります',
+    '寄付した銀貨は自分のギルドの資産に入ります。寄付の上限は、ギルドが戦いや依頼で取った点しだいです'];
+  var AUCTION_NOTES = ['入札した銀貨は押さえられます。負けたら次に開いたとき戻ります', 'NPCの持ち主は、最低価格の何割か上まで自動で守ります',
+    '競りは1日で締まります。勝つとそのギルドの長になります（持てるギルドは1人1つ）'];
+  var CRAFT_NOTES = ['素材3つで1つ作ります。品質の上限は職業の階級まで。品質9・10は主の素材が要ります', '作った品には家の銘がつき、作るほど評判が上がります',
+    'ログアウト中に作るのは方針「職人の仕事」です'];
+  var MARKET_NOTES = ['今いる大陸の市場だけ見えます。売り手の名前は出ません', '売れた銀貨・期限切れで戻る品は、次に開いたとき受け取ります',
+    '安い大陸で買って高い大陸で売るともうかります（両替はありません）'];
+  var TRADE_NOTES = ['同じ大陸にいる人とだけ。申し込みは10分で消えます', '受けると、その場で持ち物が入れ替わります', '片方だけ出すときは贈り物になります'];
+  var AUCTION_REASONS = { bid: '買収', rebirth: '持ち主の転生', demon_exposed: '魔王軍の正体が知られた' };
+  var SHOP_KIND_NAMES = { npc: '大陸の世話役', merchant: '商人の店' };
+  var TRADE_STATUS = { proposed: '返事待ち', done: '成立', declined: '断られた', cancelled: '取り消した', expired: '時間切れ' };
+  var REP_NAMES_FALLBACK = '家の銘の評判';
+  // 画面ごとのエラーの文（サーバーの文が英語のものだけ。日本語の文はそのまま出す）
+  var S3B_ERRORS = {
+    tower: { not_allowed: '塔の担当か、ギルド長だけができます', no_guild: 'ギルドに入っていません', no_money: '銀貨が足りません', bad_args: '入れたものを確かめてください',
+      not_holder: 'この大陸の塔を持っていません', used: '今の期間はもう起こしました' },
+    auction: { not_found: 'このギルドの競りはありません', bad_args: 'そのギルドはありません', not_enough: '銀貨が足りません', closed: '競りは終わっています',
+      already_open: 'もう競りが開いています', protected: 'このギルドは今は競りに出せません', own_guild: '自分のギルドです', owns_guild: 'もうギルドを持っています',
+      too_low: '入札の額が足りません' },
+    craft: { not_crafter: '物を作れるのは鍛冶師・防具師・細工師・錬金術師です', no_action_points: '行動力が足りません。10分に1回戻ります',
+      not_enough: '素材が足りません', not_enough_silver: '工房の代金が足りません', bag_full: '持ち物がいっぱいです', over_rank: '階級が足りません',
+      need_boss: '品質9・10には主の素材が要ります', unknown_template: 'その装備の型はありません', wrong_slot: 'その職業では作れない型です', bad_args: '作るものを選んでください' },
+    market: { no_shop: '店を開いていません', bad_args: '品を選んでください', no_listing: 'もう売れたか、取り下げられました', expired: '期限が切れています',
+      own: '自分の品です', not_enough_silver: '銀貨が足りません', not_here: '今いる大陸の品ではありません', bag_full: '持ち物がいっぱいです',
+      seller_limit: '出品の数の上限です', shop_full: 'この店の棚はいっぱいです', no_item: 'その品は持っていません', not_enough: '素材が足りません',
+      not_merchant: '商人だけが店を開けます', limit: '店は1人1つです', not_owner: '自分の店ではありません' },
+    trade: { not_found: '相手が見つかりません', bad_args: '相手を「名前#番号」で入れてください', blocked: 'この相手とはトレードできません',
+      gone: '相手がもういません', not_receiver: '受けられるのは申し込まれた人だけです', closed: 'もう終わっています', expired: '期限が切れました',
+      not_same_place: '同じ大陸の人とだけできます', too_many: '1回に渡せる品の数をこえています', empty: '出す物かほしい物を選んでください', bag_full: '持ち物がいっぱいです' }
+  };
+  var S3B_EVENT_FALLBACK = { market_sold: '市場で品が売れた。', listing_expired: '出品の期限が切れ、品が戻った。', shop_closed: '預けていた店が閉じ、品が戻った。',
+    reputation_up: '家の銘の評判が上がった。', trade_offer: 'トレードの申し込みが来た。', trade_done: 'トレードが成立した。', trade_declined: 'トレードの申し込みが断られた。',
+    auction_opened: 'ギルドが競りに出された。', auction_outbid: '競りで入札を抜かれた。', auction_auto_countered: '競りで持ち主が対抗した。',
+    auction_over_limit: '競りで対抗の上限をこえる入札が来た。', auction_closed: '競りが締まった。', auction_won: '競りに勝った。', tower_won: '塔を手に入れた。' };
+  // 段階③ まとまり②の返事か（重い返事に towerWar があるか）。古い返事なら新しい行を出さない
+  function hasStage3B(open) { return !!open && open.towerWar !== undefined; }
+  function areaErrorMessage(area, code, message, status) {
+    var t = S3B_ERRORS[area] || {};
+    if (hasJa(message) && (!status || status < 500)) return String(message).replace(/。$/, '');
+    if (code && t[code]) return t[code];
+    return null;
+  }
+  function ptsText(n) { return typeof n !== 'number' || !isFinite(n) ? '—' : (Math.abs(n) < 1e6 ? num1(n) : fmtShort(n)); }
+  function silverShort(n) { return typeof n === 'number' && isFinite(n) ? '銀貨' + fmtShort(n) : '—'; }
+  function silverFull(n) { return typeof n === 'number' && isFinite(n) ? '銀貨' + fmtInt(n) : '—'; }
+  function parseSilverIn(raw) {
+    var v = numIn(raw);
+    return v === null ? null : Math.floor(v);
+  }
+  // 受け取り待ちを受け取ったとき（payoutsClaimed：{ count, silver, items, merit? }）
+  function payoutsText(pc) {
+    if (!pc || typeof pc !== 'object') return null;
+    var parts = [];
+    if (typeof pc.silver === 'number' && pc.silver > 0) parts.push('銀貨' + fmtInt(pc.silver));
+    var n = Array.isArray(pc.items) ? pc.items.length : (typeof pc.items === 'number' ? pc.items : 0);
+    if (n > 0) parts.push('品' + n + 'つ');
+    if (typeof pc.merit === 'number' && pc.merit > 0) parts.push('功績' + num1(pc.merit));
+    return '受け取り待ちを受け取りました' + (parts.length ? '（' + parts.join('・') + '）' : '');
+  }
+  // 新しい素材の名前（m:系統:等級[:希少]・b:主の素材）
+  function materialKeyName(key) {
+    var p = String(key || '').split(':');
+    if (p[0] === 'b' && p[1]) return BOSS_PART_NAMES[p[1]] || '主の素材';
+    if (p[0] === 'm' && FAMILY_NAMES[p[1]] && /^[1-5]$/.test(p[2] || '')) return FAMILY_NAMES[p[1]] + 'の素材（等級' + p[2] + (p[3] ? '・' + (RARE_ELEMENT_NAMES[p[3]] || p[3]) : '') + '）';
+    return String(key || '素材');
+  }
+  function goodsText(g) {
+    if (!g || typeof g !== 'object') return '品';
+    if (g.type === 'material') return materialKeyName(g.key) + (g.count > 1 ? '×' + g.count : '');
+    if (g.type === 'silver') return '銀貨' + fmtInt(g.amount);
+    if (g.type === 'equipment') {
+      var it = g.item || {}, t = CRAFT_TEMPLATES.filter(function (x) { return x.id === it.templateId; })[0];
+      return (t ? t.name : '装備') + (typeof it.quality === 'number' ? '（品質' + it.quality + '）' : '');
+    }
+    return '品';
+  }
+
+  /* ---- 塔の争い ---- */
+  function towerWarRowValue(open, nowMs) {
+    var t = open && open.towerWar;
+    if (!t || typeof t !== 'object') return null;
+    if (Array.isArray(t.myTowers) && t.myTowers.length) return t.myTowers.length + 'つの塔';
+    return typeof t.periodEndMs === 'number' && typeof nowMs === 'number' ? 'あと' + longLeftText(Math.max(0, t.periodEndMs - nowMs)) : '';
+  }
+  function towerRatesText(r, stall) {
+    var a = [];
+    if (r && typeof r.playerTax === 'number') a.push('税 ' + pctText(r.playerTax));
+    if (r && typeof r.guildTax === 'number') a.push('ギルドの税 ' + pctText(r.guildTax));
+    if (typeof stall === 'number') a.push('場所代 ' + pctText(stall));
+    return a.join('・');
+  }
+  // 毎日の順位（daily：[{ day, periodIndex, standings: { 大陸: [{ guildId, total }] } }]）→ 自分のギルドの順位の動き「3→2→1位」
+  function towerDailyText(daily, continent, guildId, periodIndex) {
+    if (!guildId || !Array.isArray(daily)) return null;
+    var ranks = daily.filter(function (d) { return d && d.standings && (periodIndex === undefined || d.periodIndex === periodIndex); }).slice(-7).map(function (d) {
+      var list = d.standings[continent] || [];
+      for (var i = 0; i < list.length; i++) if (list[i] && list[i].guildId === guildId) return i + 1;
+      return null;
+    }).filter(function (x) { return x !== null; });
+    return ranks.length >= 2 ? '毎日の順位 ' + ranks.join('→') + '位' : null;
+  }
+  // tower_war の result → 画面
+  function towerWarView(res, open, E, nowMs) {
+    if (!res || typeof res !== 'object' || !res.towers || typeof res.towers !== 'object') return null;
+    var here = open && open.character ? open.character.continent : null, my = res.myGuild || null;
+    var per = res.period || {}, perks = res.perks && typeof res.perks === 'object' ? res.perks : null;
+    var w = res.weights || {};
+    var held = perks && Array.isArray(perks.towers) ? perks.towers : [];
+    var canEv = perks && Array.isArray(perks.canTriggerEvent) ? perks.canTriggerEvent : [];
+    var towers = Object.keys(res.towers).map(function (c) {
+      var t = res.towers[c] || {}, st = Array.isArray(t.standings) ? t.standings.filter(Boolean) : [];
+      var rows = st.map(function (r, i) {
+        var parts = [['戦い', r.battle], ['依頼', r.quest], ['迷宮', r.maze], ['寄付', r.donate]].filter(function (x) { return typeof x[1] === 'number' && x[1] > 0; })
+          .map(function (x) { return x[0] + ptsText(x[1]); }).join('・');
+        return { rank: typeof r.rank === 'number' ? r.rank : i + 1, guildId: r.guildId, name: guildNameOf(r.guildId), totalText: ptsText(r.total) + '点', partsText: parts || '点なし', mine: !!my && r.guildId === my };
+      });
+      var top = rows.filter(function (r, i) { return typeof st[i].total === 'number' && st[i].total > 0; }).slice(0, 3), mineRow = rows.filter(function (r) { return r.mine; })[0]; // 点のないギルドは並べない（自分のギルドは出す）
+      if (mineRow && top.indexOf(mineRow) < 0) top.push(mineRow);
+      var hold = t.holder || null;
+      return { continent: c, name: contName(E, c), holderName: t.holderName || (hold ? guildNameOf(hold) : 'なし'), ownerText: t.ownerDisplay ? '長 ' + t.ownerDisplay : null,
+        sinceText: typeof t.sinceMs === 'number' ? dateTimeText(t.sinceMs, 540) + 'から' : null, ratesText: towerRatesText(t.rates, t.stallRate),
+        mine: !!my && hold === my, here: c === here, target: !!res.myTarget && res.myTarget === c, eventUsed: !!t.eventUsed,
+        canEvent: canEv.indexOf(c) >= 0, rows: top, myRankText: mineRow ? '自分のギルド ' + mineRow.rank + '位' : null, dailyText: towerDailyText(res.daily, c, my, per.index) };
+    });
+    towers.sort(function (a, b) { return (b.here ? 1 : 0) - (a.here ? 1 : 0); }); // 今いる大陸を先に（ほかはサーバーの順）
+    var perkLines = [];
+    if (held.length) perkLines.push('持っている塔 ' + held.map(function (c) { return contName(E, c); }).join('・'));
+    if (perks && typeof perks.growthMult === 'number' && perks.growthMult > 1) perkLines.push('持っている塔の大陸で、修行の伸び ' + multText(perks.growthMult));
+    if (perks && Array.isArray(perks.titles) && perks.titles.length) perkLines.push('称号 ' + perks.titles.map(function (x) { return x.title + '（' + contName(E, x.continent) + '）'; }).join('・'));
+    if (held.length) perkLines.push('税率・通行料・市場の場所代はギルドの申し出で決めます（治め方）');
+    var hist = Array.isArray(res.history) && res.history.length ? res.history[res.history.length - 1] : null;
+    return {
+      periodText: typeof per.endMs === 'number' ? '今の期間 ' + dateTimeText(per.endMs, 540) + 'まで' + (typeof nowMs === 'number' ? '（あと' + longLeftText(Math.max(0, per.endMs - nowMs)) + '）' : '') : null,
+      myGuild: my, myGuildText: my ? guildNameOf(my) : 'ギルドに入っていません',
+      targetText: my ? (res.myTarget ? contName(E, res.myTarget) + 'の塔' : '決めていない（今いる大陸の塔）') : null, myTarget: res.myTarget || null,
+      canSetTarget: !!res.canSetTarget, canDonate: !!my,
+      donateNote: typeof w.silverPerPoint === 'number' ? '銀貨' + fmtInt(w.silverPerPoint) + 'で1点。ねらう塔があればそこに、なければ今いる大陸の塔に入ります' : 'ねらう塔があればそこに、なければ今いる大陸の塔に入ります',
+      weightsText: typeof w.quest === 'number' ? '点の重み：戦い1回' + num1(w.battle) + '点・依頼1回' + num1(w.quest) + '点・迷宮1階' + num1(w.mazePerFloor) + '点' +
+        (typeof res.offlineRate === 'number' ? '・ログアウト中は' + Math.round(res.offlineRate * 100) + '%' : '') : null,
+      perkLines: perkLines, towers: towers,
+      eventTowers: towers.filter(function (t) { return t.canEvent; }).map(function (t) { return { continent: t.continent, name: t.name }; }),
+      events: (Array.isArray(res.triggerable) ? res.triggerable : []).filter(function (e) { return e && e.id; }).map(function (e) { return { id: e.id, name: e.name || e.id, sizeName: SIZE_NAMES[e.size] || '' }; }),
+      historyText: hist && hist.winners ? '前の期間の持ち主：' + Object.keys(hist.winners).map(function (c) { return contName(E, c) + ' ' + guildNameOf(hist.winners[c]); }).join('・') : null,
+      targetOptions: [{ continent: null, label: '決めない（今いる大陸）' }].concat(Object.keys(res.towers).map(function (c) { return { continent: c, label: contName(E, c) + 'の塔' }; })),
+      notes: TOWER_NOTES.slice()
+    };
+  }
+  var SIZE_NAMES = { small: '小', medium: '中', large: '大' };
+  function towerDonateDoneText(r) {
+    if (!r || typeof r !== 'object') return '寄付しました';
+    if (!(r.accepted > 0)) return r.message ? String(r.message).replace(/。$/, '') : '今は寄付の上限です';
+    return '銀貨' + fmtInt(r.accepted) + 'を寄付しました（' + num1(r.points) + '点）';
+  }
+  function towerEventDoneText(r) {
+    if (!r) return '良い出来事を起こしました';
+    return r.message ? String(r.message).replace(/。$/, '') : ((r.event && r.event.name ? r.event.name : '良い出来事') + 'を起こしました');
+  }
+
+  /* ---- 競り ---- */
+  function auctionRowValue(res) {
+    if (!res || !Array.isArray(res.auctions)) return '';
+    return res.auctions.length ? res.auctions.length + '件' : 'なし';
+  }
+  function highestText(h) {
+    if (!h || typeof h.amount !== 'number') return 'まだ入札なし';
+    var who = h.mine ? '自分' : (h.owner || h.by === 'owner' ? '持ち主（対抗）' : 'ほかの人');
+    return silverShort(h.amount) + '（' + who + '）';
+  }
+  // auction_list の result → 画面
+  function auctionsView(res, open, E, nowMs) {
+    if (!res || typeof res !== 'object' || !Array.isArray(res.auctions)) return null;
+    var owned = res.myGuildOwned || null, money = open && open.character ? open.character.money : null;
+    var list = res.auctions.filter(function (a) { return a && a.guildId; }).map(function (a) {
+      return { guildId: a.guildId, name: a.guildName || guildNameOf(a.guildId), reasonText: AUCTION_REASONS[a.reason] || '競り',
+        minText: '最低価格 ' + silverShort(a.minPrice), highestText: '今の一番 ' + highestText(a.highest),
+        nextMin: typeof a.nextMin === 'number' ? a.nextMin : null, nextMinText: typeof a.nextMin === 'number' ? '次は' + silverShort(a.nextMin) + 'から' : null,
+        leftText: typeof a.endMs === 'number' && typeof nowMs === 'number' ? 'あと' + longLeftText(Math.max(0, a.endMs - nowMs)) : null,
+        myHold: typeof a.myHold === 'number' ? a.myHold : 0, myHoldText: a.myHold > 0 ? '自分が押さえている ' + silverShort(a.myHold) : null,
+        leading: !!(a.highest && a.highest.mine), canBid: !owned && !(a.highest && a.highest.mine) && a.guildId !== owned };
+    });
+    var guilds = (Array.isArray(res.minimums) ? res.minimums : []).filter(function (g) { return g && g.guildId; }).map(function (g) {
+      var prot = typeof g.protectedUntilMs === 'number' && typeof nowMs === 'number' && g.protectedUntilMs > nowMs;
+      var fee = typeof g.minPrice === 'number' && typeof g.openFeeRatio === 'number' ? Math.round(g.minPrice * g.openFeeRatio) : null;
+      return { guildId: g.guildId, name: g.guildName || guildNameOf(g.guildId), ownerText: g.owner ? '長 ' + g.owner : 'NPCの持ち主',
+        minPrice: typeof g.minPrice === 'number' ? g.minPrice : null, minText: '最低価格 ' + silverShort(g.minPrice), fee: fee,
+        feeText: fee !== null ? '始める手数料 ' + silverShort(fee) + '（' + pctText(g.openFeeRatio) + '）' : null,
+        protectedText: prot ? '競りのあと守られている（あと' + longLeftText(g.protectedUntilMs - nowMs) + '）' : null, open: !!g.open, mine: !!owned && g.guildId === owned,
+        canOpen: !owned && !g.open && !prot && typeof g.minPrice === 'number', poor: typeof money === 'number' && typeof g.minPrice === 'number' && money < g.minPrice + (fee || 0) };
+    });
+    return { auctions: list, guilds: guilds, ownedText: owned ? guildNameOf(owned) + 'を持っています。ほかのギルドは買えません' : null, notes: AUCTION_NOTES.slice() };
+  }
+  // 入札の額（入力の文字）→ { ok, amount } か { ok: false, error }（下限は返事の nextMin）
+  function auctionBidParams(raw, nextMin, money, hold) {
+    var a = parseSilverIn(raw);
+    if (a === null || !(a > 0)) return { ok: false, error: '入札の額を数字で入れてください' };
+    if (typeof nextMin === 'number' && a < nextMin) return { ok: false, error: 'いまは銀貨' + fmtInt(nextMin) + '以上で入札できます' };
+    if (typeof money === 'number' && a > money + (hold || 0)) return { ok: false, error: '手持ちの銀貨が足りません' };
+    return { ok: true, amount: a };
+  }
+  function auctionOpenConfirmText(g) {
+    return g.name + 'を競りに出し、最低価格 ' + silverFull(g.minPrice) + 'で最初に入札します。' + (g.fee !== null ? '手数料 ' + silverFull(g.fee) + 'も押さえます。' : '') +
+      '負けると入札した銀貨は戻ります（手数料は戻らないことがあります）。';
+  }
+  function auctionBidConfirmText(a, amount) {
+    var add = Math.max(0, amount - (a.myHold || 0));
+    return silverFull(amount) + 'で入札します。' + (a.myHold > 0 ? '今押さえている分との差 ' + silverFull(add) + 'を新たに押さえます。' : '銀貨を押さえます。') +
+      '勝つと' + a.name + 'の長になります。負けたら次に開いたとき戻ります。';
+  }
+
+  /* ---- 作る（職人） ---- */
+  // 作る職業（本業か副業の、鍛冶師・防具師・細工師・錬金術師）。重い返事の prof から
+  function crafterOf(open) {
+    var p = open && open.prof;
+    if (!p) return null;
+    var id = CRAFT_SLOT_OF[p.main] ? p.main : (CRAFT_SLOT_OF[p.side] ? p.side : null);
+    if (!id) return null;
+    return { profId: id, profName: PROF_NAMES[id] || id, slot: CRAFT_SLOT_OF[id], slotName: (SLOT_ORDER.filter(function (s) { return s.id === CRAFT_SLOT_OF[id]; })[0] || {}).name || '',
+      rank: id === p.main ? p.mainRank : p.sideRank, takesElement: !!ELEMENT_SLOTS[CRAFT_SLOT_OF[id]] };
+  }
+  function isMerchant(open) { var p = open && open.prof; return !!p && (p.main === 'merchant' || p.side === 'merchant'); }
+  function craftTemplatesFor(slot) { return CRAFT_TEMPLATES.filter(function (t) { return t.slot === slot; }); }
+  function templateName(id) { var t = CRAFT_TEMPLATES.filter(function (x) { return x.id === id; })[0]; return t ? t.name : String(id || ''); }
+  function continentElement(E, c) {
+    var m = E && E.CONTINENT_ELEMENT ? E.CONTINENT_ELEMENT : CONTINENT_ELEMENTS;
+    return m[c] || null;
+  }
+  // materials の result → 画面
+  function materialsView(res) {
+    if (!res || typeof res !== 'object' || !Array.isArray(res.materials)) return null;
+    var rep = res.reputation && typeof res.reputation === 'object' ? res.reputation : null;
+    var items = res.materials.filter(function (m) { return m && m.key; }).map(function (m) {
+      return { key: m.key, name: m.name || materialKeyName(m.key), count: typeof m.count === 'number' ? m.count : 0,
+        gradeText: typeof m.grade === 'number' ? '等級' + m.grade : (String(m.key).indexOf('b:') === 0 ? '主の素材' : '') };
+    });
+    return { items: items, repText: rep ? (rep.name || REP_NAMES_FALLBACK) + (typeof rep.level === 'number' ? '（段' + (rep.level + 1) + '）' : '') : null,
+      repLines: rep ? [typeof rep.points === 'number' ? '評判 ' + num1(rep.points) + '点' + (typeof rep.nextAt === 'number' ? '（次の段は' + num1(rep.nextAt) + '点）' : '（いちばん上の段）') : null,
+        typeof rep.crafted === 'number' ? 'これまでに作った数 ' + rep.crafted : null,
+        typeof rep.completionBonus === 'number' && rep.completionBonus > 0 ? '完成度 +' + Math.round(rep.completionBonus * 100) + '%' : null,
+        typeof rep.priceMult === 'number' && rep.priceMult > 1 ? '市場の目安の値段 ' + multText(rep.priceMult) : null].filter(Boolean) : [] };
+  }
+  // craft_plan の result → 画面
+  function craftPlanView(p) {
+    if (!p || typeof p !== 'object' || typeof p.cap !== 'number') return null;
+    var caps = p.caps || {}, use = p.use && typeof p.use === 'object' ? p.use : {};
+    var capParts = [typeof caps.rank === 'number' ? '階級' + caps.rank : null, typeof caps.material === 'number' ? '素材' + caps.material : null,
+      typeof caps.boss === 'number' && caps.boss < 10 ? '主の素材なし' + caps.boss : null].filter(Boolean);
+    return { templateId: p.templateId || null, cap: p.cap, capText: '品質の上限 ' + p.cap + (capParts.length ? '（' + capParts.join('・') + '）' : ''),
+      expectedText: typeof p.expectedQuality === 'number' ? 'できそうな品質 ' + p.expectedQuality : null,
+      completionText: typeof p.completion === 'number' ? '完成度 ' + Math.round(p.completion * 100) + '%' : null,
+      fee: typeof p.fee === 'number' ? p.fee : null, feeText: typeof p.fee === 'number' ? '工房の代金 ' + silverFull(p.fee) : null,
+      useLines: Object.keys(use).map(function (k) { return materialKeyName(k) + ' ×' + use[k]; }), usesBoss: !!p.usesBoss,
+      elementText: p.element ? '属性 ' + (ELEMENT_NAMES[p.element] || p.element) : null,
+      maxPriceText: typeof p.maxPrice === 'number' ? '上限の品質の店の値段 ' + silverShort(p.maxPrice) : null };
+  }
+  // 作る送り物（draft：{ templateId, targetQuality, element }）
+  function craftParams(d) {
+    var p = { templateId: String(d && d.templateId || '') };
+    if (d && typeof d.targetQuality === 'number') p.targetQuality = Math.floor(d.targetQuality);
+    if (d && d.element) p.element = String(d.element);
+    return p;
+  }
+  function craftConfirmText(v) {
+    if (!v) return '';
+    return [v.feeText ? v.feeText : null, v.useLines.length ? '素材 ' + v.useLines.join('・') : null, '行動力1'].filter(Boolean).join('・') + 'を使います。' +
+      (v.expectedText ? v.expectedText + 'の見込み（少し上下します）。' : '');
+  }
+  function craftDoneText(r) {
+    if (!r || typeof r !== 'object') return '作りました';
+    if (r.success === false) return '作るのに失敗しました。素材の一部を失いました';
+    var name = r.item && r.item.name ? '「' + r.item.name + '」' : '品';
+    return name + 'を作りました' + (typeof r.quality === 'number' ? '（品質' + r.quality + '）' : '') + (r.reputationGain > 0 ? '。評判+' + num1(r.reputationGain) : '');
+  }
+
+  /* ---- 市場と店 ---- */
+  function marketRowValue(res) {
+    if (!res || !Array.isArray(res.myListings)) return '';
+    return res.myListings.length ? '出品 ' + res.myListings.length + '件' : '';
+  }
+  function shopLabel(sh) {
+    if (!sh) return '';
+    return (sh.mine ? '自分の店' : (SHOP_KIND_NAMES[sh.kind] || '店')) + (typeof sh.commission === 'number' ? '（委託料' + pctText(sh.commission) + '）' : '');
+  }
+  function listingLine(l, shops, nowMs) {
+    var sh = (shops || []).filter(function (s) { return s.id === l.shopId; })[0] || { kind: l.shopKind, mine: false };
+    var sub = [];
+    if (typeof l.quality === 'number') sub.push('品質' + l.quality);
+    if (l.makerName) sub.push(l.makerName + '作' + (l.reputationLevel > 0 ? '・評判の段' + (l.reputationLevel + 1) : ''));
+    if (typeof l.suggested === 'number') sub.push('目安 ' + fmtShort(l.suggested));
+    if (typeof l.expiresMs === 'number' && typeof nowMs === 'number') sub.push('あと' + longLeftText(Math.max(0, l.expiresMs - nowMs)));
+    sub.push(shopLabel(sh));
+    return { id: l.id, name: l.name || goodsText(l.goods), quality: typeof l.quality === 'number' ? l.quality : 0, price: typeof l.price === 'number' ? l.price : null,
+      priceText: silverShort(l.price), sub: sub.filter(Boolean).join('・'), mine: !!l.mine, goods: l.goods || null };
+  }
+  // market_browse の result → 画面（sort：'cheap' 安い順・'quality' 品質順）
+  function marketView(res, open, nowMs, sort) {
+    if (!res || typeof res !== 'object' || !Array.isArray(res.listings)) return null;
+    var shops = Array.isArray(res.shops) ? res.shops.filter(Boolean) : [];
+    var list = res.listings.filter(function (l) { return l && l.id && !l.mine; }).map(function (l) { return listingLine(l, shops, nowMs); });
+    list.sort(sort === 'quality' ? function (a, b) { return (b.quality - a.quality) || ((a.price || 0) - (b.price || 0)); } : function (a, b) { return (a.price || 0) - (b.price || 0); });
+    var my = (Array.isArray(res.myListings) ? res.myListings : []).filter(function (l) { return l && l.id; }).map(function (l) { return listingLine(l, shops, nowMs); });
+    var sf = res.stallFee && typeof res.stallFee === 'object' ? res.stallFee : null, lim = res.limits || {};
+    var myShop = shops.filter(function (s) { return s.mine; })[0] || null;
+    return { listings: list, my: my, shops: shops.map(function (s) {
+        return { id: s.id, label: shopLabel(s), mine: !!s.mine, kind: s.kind, commission: s.commission,
+          shelfText: typeof s.capacity === 'number' ? '棚 ' + (s.onShelf || 0) + '/' + s.capacity : (typeof s.onShelf === 'number' ? s.onShelf + '品' : '') };
+      }),
+      myShop: myShop ? { id: myShop.id, commission: myShop.commission, commissionText: pctText(myShop.commission),
+        shelfText: typeof myShop.capacity === 'number' ? (myShop.onShelf || 0) + '/' + myShop.capacity : '—' } : null,
+      stallText: sf ? '場所代 ' + pctText(sf.rate) + (sf.to ? '（' + sf.to + 'へ）' : '') : null,
+      limitsText: typeof lim.perSeller === 'number' ? '出品は1人' + lim.perSeller + '件まで・期限' + (lim.days || '—') + '日' : null,
+      perSeller: typeof lim.perSeller === 'number' ? lim.perSeller : null, notes: MARKET_NOTES.slice() };
+  }
+  // 出品できる物（持ち物の装備と、新しい名前の素材 gear.materialStacks）
+  function listingSources(open, E) {
+    var g = open && open.gear, out = [];
+    var bag = g && g.equipment && Array.isArray(g.equipment.bag) ? g.equipment.bag : [];
+    bag.forEach(function (it) { if (it && it.uid) out.push({ kind: 'item', id: it.uid, name: it.name || '装備', quality: it.quality || 0, sub: (itemLine(it, E) || {}).sub || '', count: 1, sellValue: it.sellValue }); });
+    var st = g && g.materialStacks && typeof g.materialStacks === 'object' ? g.materialStacks : {};
+    Object.keys(st).filter(function (k) { return st[k] > 0; }).sort().forEach(function (k) { out.push({ kind: 'material', id: k, name: materialKeyName(k), quality: 0, sub: '×' + fmtInt(st[k]), count: st[k] }); });
+    return out;
+  }
+  // 出品の送り物。src は listingSources の1つ、raw = { price, count }、shopId は店（null なら大陸の世話役）
+  function marketListParams(src, raw, shopId) {
+    if (!src) return { ok: false, error: '出す品を選んでください' };
+    var price = parseSilverIn(raw && raw.price);
+    if (price === null || !(price > 0)) return { ok: false, error: '値段を数字で入れてください' };
+    var p = { price: price };
+    if (src.kind === 'item') p.uid = src.id;
+    else {
+      var n = raw && raw.count !== undefined && raw.count !== '' ? parseSilverIn(raw.count) : 1;
+      if (n === null || !(n > 0)) return { ok: false, error: '数を入れてください' };
+      if (n > src.count) return { ok: false, error: '持っている数（' + src.count + '）より多くは出せません' };
+      p.materialKey = src.id; p.count = n;
+    }
+    if (shopId) p.shopId = String(shopId);
+    return { ok: true, params: p };
+  }
+  function marketListConfirmText(src, params, shop, stallText) {
+    var what = src.kind === 'item' ? '「' + src.name + '」' : src.name + '×' + params.count;
+    return what + 'を' + silverFull(params.price) + 'で' + (shop ? shop.label.replace(/（.*$/, '') : '大陸の世話役') + 'に出します。売れると委託料' +
+      (shop && typeof shop.commission === 'number' ? '（' + pctText(shop.commission) + '）' : '') + (stallText ? 'と' + stallText : 'と場所代') + 'が引かれます。期限が来ると品は戻ります。';
+  }
+  function marketListDoneText(r) {
+    var l = r && r.listing;
+    return l ? (l.name || goodsText(l.goods)) + 'を銀貨' + fmtInt(l.price) + 'で出しました' : '出品しました';
+  }
+  function marketBuyDoneText(r, name) {
+    if (!r || typeof r.price !== 'number') return '買いました';
+    return (r.goods ? goodsText(r.goods) : (name || '品')) + 'を銀貨' + fmtInt(r.price) + 'で買いました';
+  }
+  // 委託料（％で入れる）→ 割合
+  function commissionParams(raw) {
+    var v = numIn(raw);
+    if (v === null || !(v > 0)) return { ok: false, error: '委託料を％で入れてください' };
+    return { ok: true, params: { rate: Math.round(v * 10) / 1000 } };
+  }
+
+  /* ---- トレード ---- */
+  function tradeRowPill(open, cached) {
+    var n = open && typeof open.tradesWaiting === 'number' ? open.tradesWaiting : (typeof cached === 'number' ? cached : 0);
+    return n > 0 ? String(n) : null;
+  }
+  function tradeSideLines(side, myItems) {
+    var s = side && typeof side === 'object' ? side : {}, out = [];
+    if (s.silver > 0) out.push('銀貨' + fmtInt(s.silver));
+    (Array.isArray(s.items) ? s.items : []).forEach(function (u) {
+      var it = myItems ? myItems[u] : null;
+      out.push(it ? '「' + it.name + '」' : '装備1つ');
+    });
+    var m = s.materials && typeof s.materials === 'object' ? s.materials : {};
+    Object.keys(m).forEach(function (k) { if (m[k] > 0) out.push(materialKeyName(k) + '×' + m[k]); });
+    return out;
+  }
+  function myItemsByUid(open) {
+    var g = open && open.gear && open.gear.equipment, by = {};
+    if (!g) return by;
+    (g.bag || []).forEach(function (it) { if (it && it.uid) by[it.uid] = it; });
+    Object.keys(g.worn || {}).forEach(function (k) { var it = g.worn[k]; if (it && it.uid) by[it.uid] = it; });
+    return by;
+  }
+  // trade_list の result → 画面
+  function tradesView(res, open, nowMs) {
+    if (!res || typeof res !== 'object' || !Array.isArray(res.trades)) return null;
+    var mine = myItemsByUid(open);
+    var all = res.trades.filter(function (t) { return t && t.id; }).map(function (t) {
+      var out = !!t.mine;
+      // give は申し込んだ人が出す物、get はほしい物。自分の装備の名前は自分の持ち物から（相手の装備は uid だけなので名前が出ない）
+      var giveLines = tradeSideLines(t.give, out ? mine : null), getLines = tradeSideLines(t.get, out ? null : mine);
+      return { id: t.id, mine: out, who: out ? (t.to || '相手') : (t.from || '相手'), kindText: t.kind === 'gift' ? '贈り物' : 'トレード',
+        giveTitle: out ? '自分が出す' : '相手が出す', getTitle: out ? '自分がほしい' : '相手がほしい',
+        giveLines: giveLines.length ? giveLines : ['なし'], getLines: getLines.length ? getLines : ['なし'],
+        leftText: typeof t.expiresMs === 'number' && typeof nowMs === 'number' ? 'あと' + fmtLeft(Math.max(0, t.expiresMs - nowMs)) : null,
+        statusText: TRADE_STATUS[t.status] || '', open: t.status === 'proposed' };
+    });
+    return { incoming: all.filter(function (t) { return !t.mine; }), outgoing: all.filter(function (t) { return t.mine; }), notes: TRADE_NOTES.slice() };
+  }
+  // トレードの申し込み（draft：{ target, giveSilver, giveItems: [uid], giveMaterials: { かぎ: 数 }, wantSilver }）
+  function tradeParams(d) {
+    d = d || {};
+    var t = parseFriendDisplay(d.target);
+    if (!t.ok) return { ok: false, error: '相手を「名前#番号」で入れてください' };
+    var gs = d.giveSilver === undefined || d.giveSilver === '' ? 0 : parseSilverIn(d.giveSilver), ws = d.wantSilver === undefined || d.wantSilver === '' ? 0 : parseSilverIn(d.wantSilver);
+    if (gs === null || ws === null) return { ok: false, error: '銀貨は数字で入れてください' };
+    var items = Array.isArray(d.giveItems) ? d.giveItems.slice() : [], mats = {};
+    Object.keys(d.giveMaterials || {}).forEach(function (k) { var n = Math.floor(Number(d.giveMaterials[k]) || 0); if (n > 0) mats[k] = n; });
+    if (!gs && !ws && !items.length && !Object.keys(mats).length) return { ok: false, error: '出す物かほしい物を選んでください' };
+    var give = {}, want = {};
+    if (gs > 0) give.silver = gs;
+    if (items.length) give.items = items;
+    if (Object.keys(mats).length) give.materials = mats;
+    if (ws > 0) want.silver = ws;
+    return { ok: true, params: { target: t.display, give: give, want: want } };
+  }
+  function tradeConfirmText(params, myItems) {
+    var g = tradeSideLines(params.give, myItems), w = tradeSideLines(params.want, null);
+    return params.target + 'に' + (w.length ? 'トレードを申し込みます。' : '贈り物をします。') + '出す物：' + (g.length ? g.join('・') : 'なし') + '。ほしい物：' + (w.length ? w.join('・') : 'なし') +
+      '。相手が受けると、すぐ入れ替わります（10分で消えます）。';
+  }
+
+  // ページ・上の場所の文字・文のない知らせ（段階③ まとまり②）
+  PAGES.towerWar = { tab: 'battle', title: '塔の争い' };
+  PAGES.auctions = { tab: 'more', title: '競り' };
+  PAGES.craft = { tab: 'battle', title: '作る' };
+  PAGES.market = { tab: 'act', title: '市場' };
+  PAGES.marketList = { tab: 'act', title: '市場に出す' };
+  PAGES.trades = { tab: 'act', title: 'トレード' };
+  S3_STAGE_LABELS.towerWar = '塔の場面が入る場所';
+  S3_STAGE_LABELS.auctions = '競りの場面が入る場所';
+  S3_STAGE_LABELS.craft = '工房の場面が入る場所';
+  S3_STAGE_LABELS.market = S3_STAGE_LABELS.marketList = S3_STAGE_LABELS.trades = '市場の場面が入る場所';
+  Object.keys(S3B_EVENT_FALLBACK).forEach(function (k) { if (!EVENT_FALLBACK[k]) EVENT_FALLBACK[k] = S3B_EVENT_FALLBACK[k]; });
+  /* ---------- 段階③ まとまり② ここまで ---------- */
+  /* ---------- 12-23 段階③ まとまり③④：勢力・懸賞金と手配書・襲撃・護衛・ギルドを奪う・戦争・総力戦・魔王・闘技大会 ----------
+   * 値はすべてサーバーの返事（faction_status・wanted_list・bounty_hunt・raid_targets・raid・guard_offers・seize_check・war_status・
+   * total_war_challenge・king_challenge・guild_king_challenge・tournament_status・tournament_results などの result と、
+   * 重い操作の返事に毎回入る factions・war・tournament）。計算はサーバー。ここは見せ方だけ。
+   * 銀貨の額（依頼の報酬・懸賞金・調査の代金・護衛の料金など）は、返事の値だけを出す（ここに数字を書かない）。
+   */
+  var FACTION_IDS3 = ['knight', 'bandit', 'demon'];
+  var FACTION_NAMES3 = { knight: '騎士団', bandit: '盗賊ギルド', demon: '魔王軍' };
+  var FACTION_NOTES = ['騎士団と盗賊ギルドには同時に入れません', '魔王軍は、ほかの勢力と重ねて入れます', '魔王軍に入っても、ふだんはだれにも分かりません',
+    '抜けて入り直すと、2つ下の階級からです'];
+  var WANTED_NOTES = ['懸賞金は時間とともに下がります（現実3日で半分）', '手配度2から騎士団に追われます', '手配度3から賞金稼ぎに狙われ、通行証が出ません。4から店に断られます',
+    '懸賞金のある人と正体が知られた魔王軍を、捕まえに行けます', '捕まえに行けるのは同じ大陸の人だけです'];
+  var RAID_NOTES = ['同じ大陸の人を襲えます。同じ相手は24時間に1回まで', '負けた相手は、しばらくだれからも襲われません', '襲われた人は死にません（瀕死になります）',
+    '魔王軍として襲うと、正体が知られない限り相手に名前は出ません'];
+  var GUARD_NOTES = ['護衛の約束は現実1日。料金は前払いで、途中でやめても戻りません', '襲われたとき、護衛が先に戦います'];
+  var SEIZE_NOTES = ['持ち主（と、持ち主がギルド資産で出す護衛）に勝つと、そのギルドの長になります', '決闘と同じ戦いで、死にません。1日1回まで'];
+  var WAR_NOTES = ['魔王軍の勢力値がいっぱいになると、次の昼12時から3日間 戦争になります', '戦争中は物価と魔物の強さが上がります', '戦争のあとは7日休み（勢力値が上がりません）'];
+  var TOURN_NOTES = ['大会は時刻のあと、その大陸のだれかが最初に開いたときにまとめて行います', '開いていなくても出られます（最後に開いたときの姿で戦います）',
+    '大会では死にません'];
+  var WAR_PHASE_NAMES = { peace: '平和', soon: 'もうすぐ戦争', active: '戦争中', rest: '戦争のあとの休み' };
+  var WAR_ROLE_NAMES = { king: '魔王', cadre: '幹部格' };
+  var RAID_AS_NAMES = { bandit: '盗賊として', demon: '魔王軍として', hidden: '魔王軍として（名前を隠して）' };
+  var RAID_OUTCOMES = { success: '成功', guard_stopped: '護衛に止められた', repelled: '返り討ちにあった', attacker_fled: '逃げた' };
+  var HUNT_OUTCOMES = { caught: '捕まえた', escaped: '逃げられた', hunter_lost: '返り討ちにあった' };
+  var HISTORY_KINDS = { raid: '襲撃', hunt: '捕まえる', seize: 'ギルドを奪う', investigate: '騎士団の調査' };
+  var HISTORY_OUTCOMES = { success: '成功', guard_stopped: '護衛に止められた', repelled: '返り討ち', attacker_fled: '逃げた', caught: '捕まえた', escaped: '逃げられた',
+    hunter_lost: '返り討ち', seized: '奪った', defended: '守られた', demon: '魔王軍だった', not_demon: '魔王軍ではなかった' };
+  var TOURN_KIND_NAMES = { continental: '大陸大会', world: '世界大会' };
+  // 画面ごとのエラーの文（0-4：画面の表 → 日本語の文 → いつもの文）
+  var S3C_ERRORS = {
+    common: { not_available: 'この機能はまだ使えません', no_action_points: '行動力が足りません。10分に1回戻ります', cannot_fight: '今は戦えません（瀕死・眠っているなど）',
+      bad_strategy: '作戦の選び方が正しくありません', dead: 'キャラが亡くなっています', sleeping: '眠っている間はできません', near_death: '瀕死の間はできません',
+      self: '自分は選べません', not_found: '相手が見つかりません', target_missing: '相手は今キャラがいません', bad_args: '入れたものを確かめてください',
+      target_dead: '相手は亡くなっています', target_sleeping: '相手は眠っています', target_near_death: '相手は瀕死です', other_continent: '同じ大陸の人だけです',
+      retry: '読み込めませんでした。もう一度押してください' },
+    faction: { unknown_faction: 'その勢力はありません', already_member: 'もう入っています', exclusive: '騎士団と盗賊ギルドには同時に入れません', not_member: '入っていません',
+      exposed: '正体が知られているので抜けられません', level: 'その段はまだ受けられません', unknown_request: 'その依頼はありません', unknown_job: 'その依頼はありません' },
+    wanted: { no_bounty: '懸賞金はかかっていません', not_enough: '銀貨が足りません', not_wanted: 'この人は手配されていません', target_protected: '捕まえに来られたばかりです',
+      daily_limit: '今日はもう追える回数がありません' },
+    raid: { not_member: '盗賊か魔王軍の人だけが襲えます', target_protected: '相手は襲われたばかりです', daily_limit: '今日はもう襲える回数がありません',
+      same_target: '同じ相手は24時間に1回です', bad_as: '盗賊か魔王軍として襲ってください' },
+    guard: { max_guards: 'これ以上雇えません', exposed: '正体が知られた魔王軍は護衛を雇えません', not_knight: '騎士団の人だけが引き受けられます',
+      guard_busy: 'その騎士はほかの人を守っています', guard_sleeping: 'その騎士は眠っています', guard_near_death: 'その騎士は瀕死です', guard_dead: 'その騎士は亡くなっています',
+      not_found: 'その騎士は今は引き受けていません', bad_rank: 'その階級はありません', not_enough: '銀貨が足りません', no_guard: '雇っている護衛はいません' },
+    seize: { owner_sleeping: '持ち主は眠っています', owner_unavailable: '持ち主は今キャラがいません', own_guild: '自分のギルドです', owns_guild: 'もうギルドを持っています',
+      daily_limit: '今日はもう挑みました', in_auction: '競りの最中です', protected: 'このギルドは今は守られています', bad_args: 'そのギルドはありません' },
+    war: { not_war: '今は戦争中ではありません', not_demon: '魔王軍の人だけです', unknown_guild: 'そのギルドはありません', bad_args: 'そのギルドはありません',
+      collapsed: 'このギルドは完全崩壊しています', daily_limit: '今日はもう挑める回数がありません', same_guild: 'このギルドには今日もう挑みました',
+      rank: '魔王軍の階級8から挑めます', is_king: 'あなたが魔王です', king_protected: '魔王は挑まれたばかりです', cooldown: '今日はもう挑みました',
+      not_member: 'このギルドの人ではありません', not_allowed: 'ギルドの長か戦いの担当だけができます', is_demon: '魔王軍の人はこの戦いを率いられません',
+      cadre_exists: '幹部格が残っています' },
+    tourn: { not_found: 'その回の結果はありません', bad_args: '選び方が正しくありません' }
+  };
+  // サーバーの日本語の文に、数字や理由が入っているもの（文をそのまま出す）
+  var S3C_PASS = { wanted: 1, too_wanted: 1, use_shady: 1, not_enough: 1, level: 1, daily_limit: 1, max_guards: 1, protected: 1 };
+  var S3C_EVENT_FALLBACK = { raided: '襲われた。', raid_defended: '襲われたが、護衛が食い止めた。', raid: '人を襲った。', exposed: '魔王軍だと正体が知られた。',
+    hunted: '捕まって懸賞金が消えた。', hunt_escaped: '追われたが、逃げ切った。', bounty_cleared: '懸賞金が消えた。', investigated: '騎士団に調べられた。',
+    guard_fought: '護衛として戦った。', guard_hired_you: '護衛を頼まれた。', guard_released: '護衛の約束が終わった。', guard_ended: '護衛の約束が終わった。',
+    guild_seized: 'ギルドを奪われた。', guild_defended: 'ギルドを奪いに来た相手を退けた。', total_war: 'ギルドが総力戦を挑まれた。', total_war_stopped: '総力戦で魔王軍を止めた。',
+    guild_collapsed: 'ギルドが完全崩壊した。', king_lost: '魔王の座を奪われた。', king_defended: '魔王の座を守った。', king_fallen: '魔王が倒れた。',
+    war_role_lost: '魔王軍の役を失った。', tournament: '闘技大会で入賞した。' };
+  // 報告の種類ごとの印（良い＝金、悪い＝赤、ふつう＝墨）
+  var EVENT_TONES = { good: ['prof_rank_up', 'market_sold', 'reputation_up', 'trade_done', 'auction_won', 'tower_won', 'raid_defended', 'hunt_escaped', 'bounty_cleared',
+      'guild_defended', 'total_war_stopped', 'king_defended', 'tournament', 'guard_hired_you'],
+    bad: ['passport_expired', 'auction_outbid', 'trade_declined', 'raided', 'exposed', 'hunted', 'guild_seized', 'total_war', 'guild_collapsed', 'king_lost', 'king_fallen',
+      'war_role_lost', 'shop_closed'] };
+  function eventTone(type) {
+    if (EVENT_TONES.good.indexOf(type) >= 0) return 'good';
+    if (EVENT_TONES.bad.indexOf(type) >= 0) return 'bad';
+    return null;
+  }
+  // 段階③ まとまり③の返事か（重い返事に factions があるか）・まとまり④か（war か tournament があるか）
+  function hasStage3C(open) { return !!open && open.factions !== undefined && open.factions !== null; }
+  function hasStage3D(open) { return !!open && ((open.war !== undefined && open.war !== null) || (open.tournament !== undefined && open.tournament !== null)); }
+  // 段階③の画面（not_available のとき、その画面のボタンを消して「この機能はまだ使えません」だけ出す）
+  var S3_PAGE_IDS = ['profs', 'travel', 'worldMap', 'worldGoal', 'chronicle', 'tax', 'guildGov', 'towerWar', 'auctions', 'craft', 'market', 'marketList', 'trades',
+    'factions', 'wanted', 'raid', 'raidHistory', 'guards', 'seize', 'war', 'totalWar', 'tournament', 'tournamentResults'];
+  function isStage3Page(page) { return S3_PAGE_IDS.indexOf(page) >= 0; }
+  function s3cErrorMessage(area, code, message, status) {
+    var t = S3C_ERRORS[area] || {};
+    if (code === 'not_available') return S3C_ERRORS.common.not_available;
+    if (code && S3C_PASS[code] && hasJa(message)) return String(message).replace(/。$/, '');
+    if (code && t[code]) return t[code];
+    if (code && S3C_ERRORS.common[code]) return S3C_ERRORS.common[code];
+    if (hasJa(message) && (!status || status < 500)) return String(message).replace(/。$/, '');
+    return apiErrorMessage2(code, message, status);
+  }
+  function chanceText(x) { return typeof x === 'number' && isFinite(x) ? Math.round(Math.max(0, Math.min(1, x)) * 100) + '%' : '—'; }
+  function isRisky(x) { return typeof x === 'number' && isFinite(x) && x < 0.5; }
+  function leftWord(ms, nowMs) { var t = leftOf(ms, nowMs); return t === 'まもなく' ? t : (t ? 'あと' + t : ''); }
+  function leftOf(ms, nowMs) { return typeof ms === 'number' && typeof nowMs === 'number' ? longLeftText(Math.max(0, ms - nowMs)) : ''; }
+  function factionsOf(open) { return open && open.factions && typeof open.factions === 'object' ? open.factions : null; }
+  function memberOf(f, id) { return f && f.members && f.members[id] && typeof f.members[id] === 'object' ? f.members[id] : null; }
+  function factionLabel(id, m) { var rn = m && m.rankName ? String(m.rankName) : ''; return rn.indexOf(FACTION_NAMES3[id]) === 0 ? rn : FACTION_NAMES3[id] + (rn ? ' ' + rn : ''); }
+  // 行動タブの「勢力」の行の値
+  function factionRowValue(open) {
+    var f = factionsOf(open);
+    if (!f) return null;
+    var on = FACTION_IDS3.filter(function (id) { return memberOf(f, id); });
+    if (!on.length) return 'なし';
+    return on.map(function (id) { return factionLabel(id, memberOf(f, id)); }).join('・');
+  }
+  function wantedOf(f) { return f && f.wanted && typeof f.wanted === 'object' ? f.wanted : null; }
+  function wantedRowValue(open) {
+    var f = factionsOf(open);
+    if (!f) return null;
+    if (f.exposed) return '正体が知られた';
+    var w = wantedOf(f);
+    return w && w.level > 0 ? (w.name || '手配') : 'なし';
+  }
+  function canRaidOf(open) {
+    var f = factionsOf(open);
+    return !!(f && (memberOf(f, 'bandit') || memberOf(f, 'demon')));
+  }
+  function isKnight(open) { return !!memberOf(factionsOf(open), 'knight'); }
+  function isDemonOf(open) { return !!memberOf(factionsOf(open), 'demon'); }
+  function wantedDots(level) { var n = Math.max(0, Math.min(5, Math.floor(level || 0))); return n ? new Array(n + 1).join('●') : ''; }
+  function perkLines(p) {
+    if (!p || typeof p !== 'object') return [];
+    var out = [];
+    if (p.canRaid) out.push('人を襲える');
+    if (typeof p.stealShare === 'number' && p.stealShare > 0) out.push('襲うと、相手の銀貨の' + pctText(p.stealShare) + 'まで奪える');
+    if (p.passFree) out.push('通行証も通行料もいらない（盗賊の道）');
+    if (p.taxFree) out.push('税がかからない');
+    if (typeof p.demonPvpBuff === 'number' && p.demonPvpBuff > 0) out.push('人との戦いで強さ +' + pctText(p.demonPvpBuff));
+    if (typeof p.monsterEncounterMult === 'number' && p.monsterEncounterMult < 1) out.push('魔物に出会いにくい（' + multText(p.monsterEncounterMult) + '）');
+    if (typeof p.escortFeeMult === 'number' && p.escortFeeMult > 0) out.push('護衛を引き受けられる（料金 ' + multText(p.escortFeeMult) + '）');
+    if (p.canChallengeDemonKing) out.push('魔王に挑める');
+    return out;
+  }
+  // 自分の懸賞金（factions.wanted）＋払って消す額（faction_status の payOff）
+  function myWantedView(f, res) {
+    var w = wantedOf(f);
+    if (!w) return null;
+    var lv = typeof w.level === 'number' ? w.level : 0;
+    var effects = [];
+    if (w.knightChase) effects.push('騎士団に追われています');
+    if (lv >= 3) effects.push('賞金稼ぎに狙われ、通行証が出ません');
+    if (w.shopRefused) effects.push('店に断られます');
+    var cost = res && res.payOff && typeof res.payOff.cost === 'number' ? res.payOff.cost : null;
+    return { level: lv, name: lv > 0 ? (w.name || '手配') : 'なし', dots: wantedDots(lv), bounty: typeof w.bounty === 'number' ? w.bounty : 0,
+      bountyText: typeof w.bounty === 'number' && w.bounty > 0 ? '銀貨' + fmtInt(w.bounty) : 'なし',
+      nextText: lv > 0 && typeof w.nextAt === 'number' ? '銀貨' + fmtInt(w.nextAt) + 'で次の段' : null, effects: effects,
+      exposed: !!(f && f.exposed), payCost: cost, canPay: cost !== null && cost > 0 };
+  }
+  // 勢力の画面（faction_status の result）
+  function factionsView(res, open, nowMs) {
+    var f = res && res.members ? res : factionsOf(open);
+    if (!f || !f.members) return null;
+    var past = f.pastRanks && typeof f.pastRanks === 'object' ? f.pastRanks : {};
+    var exposed = !!f.exposed;
+    var factions = FACTION_IDS3.map(function (id) {
+      var m = memberOf(f, id);
+      var other = id === 'knight' ? memberOf(f, 'bandit') : (id === 'bandit' ? memberOf(f, 'knight') : null);
+      var next = m && typeof m.next === 'number' ? m.next : null;
+      return { id: id, name: FACTION_NAMES3[id], member: !!m, rank: m ? m.rank : 0, rankText: m ? '階級' + m.rank + '・' + (m.rankName || '') : '入っていない',
+        pointsText: m ? (next !== null ? '功の点 ' + fmtInt(m.points) + '／次の階級 ' + fmtInt(next) : '功の点 ' + fmtInt(m.points) + '（いちばん上）') : null,
+        ratio: m && next ? Math.max(0, Math.min(1, (m.points || 0) / next)) : (m ? 1 : 0),
+        pastText: !m && typeof past[id] === 'number' ? '前は階級' + past[id] + '（入り直すと2つ下から）' : null,
+        canJoin: !m && !other, blockedText: !m && other ? (id === 'knight' ? '盗賊ギルドに入っている間は入れません' : '騎士団に入っている間は入れません') : null,
+        canLeave: !!m && !(id === 'demon' && exposed) };
+    });
+    var reqs = [];
+    ['knight', 'demon'].forEach(function (id) {
+      var r = res && res.requests && res.requests[id];
+      if (!r || !Array.isArray(r.list)) return;
+      var levels = (r.silverByLevel || []).map(function (s, i) { return { level: i + 1, silver: s, silverText: silverFull(s) }; });
+      reqs.push({ factionId: id, factionName: FACTION_NAMES3[id], list: r.list.map(function (x) { return { id: x.id, name: x.name || x.id }; }), levels: levels,
+        apCost: typeof r.actionPointCost === 'number' ? r.actionPointCost : 1 });
+    });
+    var sh = res && res.shady;
+    var shady = sh && Array.isArray(sh.jobs) ? { maxLevel: sh.maxLevel, apCost: typeof sh.actionPointCost === 'number' ? sh.actionPointCost : 1,
+      jobs: sh.jobs.map(function (j) {
+        return { id: j.id, name: j.name || j.id, successText: chanceText(j.success),
+          levels: (j.silverByLevel || []).map(function (s, i) { var b = (j.bountyByLevel || [])[i]; return { level: i + 1, silver: s, bounty: b, text: '段' + (i + 1) + '：銀貨' + fmtInt(s) + '・懸賞金+' + fmtInt(b) }; }) };
+      }) } : null;
+    var lim = res && res.limits;
+    var limits = lim ? ['襲撃 今日あと' + fmtInt(lim.raidsLeft) + '回', '捕まえる 今日あと' + fmtInt(lim.huntsLeft) + '回', 'ギルドを奪う 今日あと' + fmtInt(lim.seizesLeft) + '回']
+      .concat(lim.protectedUntilMs ? ['襲われない時間 ' + leftWord(lim.protectedUntilMs, nowMs)] : []) : [];
+    return { exposed: exposed, exposedText: exposed ? '正体が知られた：すべてのギルドの敵' : null,
+      exposeText: !exposed && typeof f.exposeChance === 'number' ? '魔王軍の正体が知られる見込み ' + pctText(f.exposeChance) + '（悪いことをするたび）' : null,
+      factions: factions, perkLines: perkLines(f.perks), requests: reqs, shady: shady, wanted: myWantedView(f, res), limits: limits,
+      investigateCost: res && typeof res.investigateCost === 'number' ? res.investigateCost : null, notes: FACTION_NOTES.slice() };
+  }
+  function factionJoinConfirmText(id) {
+    if (id === 'demon') return '魔王軍に入ります。入ったことはだれにも分かりませんが、正体が知られると、すべてのギルドの敵になります。';
+    if (id === 'bandit') return '盗賊ギルドに入ります。人を襲えるようになり、通行証も税もいらなくなります。騎士団には入れなくなります。';
+    return '騎士団に入ります。護衛を引き受けられるようになります。盗賊ギルドには入れなくなります。';
+  }
+  function factionLeaveConfirmText(id) { return FACTION_NAMES3[id] + 'を抜けます。入り直すと、2つ下の階級からです。'; }
+  function requestDoneText(r) {
+    if (!r) return '';
+    return (r.request && r.request.name ? '「' + r.request.name + '」' : '依頼') + 'を終えた。銀貨' + fmtInt(r.silver || 0) + (r.rankUp && r.rankUp.name ? '。' + r.rankUp.name + 'になった' : '');
+  }
+  function shadyConfirmText(job, lv) {
+    return '「' + job.name + '」（段' + lv.level + '）を受けます。成功の見込み ' + job.successText + '。成功すると銀貨' + fmtInt(lv.silver) + '。受けると懸賞金が' + fmtInt(lv.bounty) +
+      '上がります。行動力1を使います。騎士団の人は追い出されることがあります。';
+  }
+  function shadyDoneText(r) {
+    if (!r) return '';
+    if (r.message) return String(r.message).replace(/。$/, '') + (r.silver > 0 ? '（銀貨' + fmtInt(r.silver) + '）' : '');
+    return r.success ? '裏の依頼に成功した' : '裏の依頼に失敗した';
+  }
+  /* ---- 懸賞金と手配書 ---- */
+  function wantedListView(res, E) {
+    if (!res || !Array.isArray(res.wanted)) return null;
+    return { continent: res.continent, continentName: res.continent ? contName(E, res.continent) : 'この大陸',
+      rows: res.wanted.map(function (x) {
+        var lv = typeof x.level === 'number' ? x.level : 0;
+        return { display: x.display || null, name: x.name || '', charId: x.charId || null, label: x.display || x.name || '—', mine: !!x.mine, exposedDemon: !!x.exposedDemon,
+          level: lv, levelText: x.exposedDemon ? '正体が知られた魔王軍' : (x.levelName || ('手配度' + lv)), dots: wantedDots(lv),
+          bountyText: typeof x.bounty === 'number' ? silverShort(x.bounty) : '—' };
+      }) };
+  }
+  // 相手を選ぶ（名前#番号を先に。なければ charId）
+  function targetParams(t, extra) {
+    var p = {};
+    if (t && t.display) p.target = t.display; else if (t && t.charId) p.targetCharId = t.charId;
+    Object.keys(extra || {}).forEach(function (k) { p[k] = extra[k]; });
+    return p;
+  }
+  function huntPreviewView(r) {
+    if (!r || typeof r !== 'object') return null;
+    return { opponent: r.opponent || r.opponentName || '相手', percentText: chanceText(r.winChance), risky: isRisky(r.winChance),
+      bountyText: typeof r.bounty === 'number' ? '銀貨' + fmtInt(r.bounty) : '—', exposedDemon: !!r.exposedDemon,
+      todayLeft: typeof r.todayLeft === 'number' ? r.todayLeft : null, apCost: typeof r.actionPointCost === 'number' ? r.actionPointCost : 1 };
+  }
+  function huntConfirmText(pv) {
+    return pv.opponent + 'を捕まえに行きます。勝つ見込み ' + pv.percentText + '。行動力' + pv.apCost + 'を使います。' +
+      (pv.exposedDemon ? '正体が知られた魔王軍なので、倒すと相手は必ず死にます。' : '勝つと懸賞金' + pv.bountyText + 'を受け取ります。') + '負けると瀕死になります。';
+  }
+  // 戦いのカード（app の battleCard と同じ形）
+  function fightCard(foe, outcomeText, good, lines, loot, kind) {
+    return { foe: foe || '相手', outcomeText: outcomeText || '', good: !!good, bad: !good, lines: Array.isArray(lines) ? lines.map(String) : [], loot: loot || [], kind: kind };
+  }
+  function huntResultCard(h) {
+    if (!h || typeof h !== 'object') return null;
+    var loot = [];
+    if (h.won && typeof h.bounty === 'number' && h.bounty > 0) loot.push('懸賞金 銀貨' + fmtInt(h.bounty));
+    if (h.item) loot.push('「' + h.item + '」を手に入れた');
+    if (h.targetDied) loot.push('相手は命を落とした');
+    if (h.hunterDied) loot.push('命を落とした');
+    return fightCard(h.opponent || h.opponentName, HUNT_OUTCOMES[h.outcome] || (h.won ? '勝ち' : '負け'), !!h.won, h.lines, loot, 'bounty');
+  }
+  function investigateConfirmText(target, cost) {
+    return target + 'を騎士団に調べてもらいます。' + (typeof cost === 'number' ? '銀貨' + fmtInt(cost) + 'を払います。' : '') +
+      '魔王軍なら銀貨は戻ります。魔王軍でなければ戻りません（騎士団へ3割、疑われた人へのおわび7割）。';
+  }
+  function investigateDoneText(r) { return r && r.message ? String(r.message).replace(/。$/, '') : (r && r.result === 'demon' ? '魔王軍だとわかった' : '魔王軍ではなかった'); }
+  function bountyPayConfirmText(cost) { return '懸賞金を消します。銀貨' + fmtInt(cost) + 'を払います（今いる大陸の金庫に入ります）。戻りません。'; }
+  /* ---- 襲撃 ---- */
+  function raidTargetsView(res, E) {
+    if (!res || !Array.isArray(res.targets)) return null;
+    var t = S3C_ERRORS.raid;
+    return { as: res.as || 'bandit', asText: RAID_AS_NAMES[res.as] || '', todayLeft: typeof res.todayLeft === 'number' ? res.todayLeft : null, canRaid: res.canRaid !== false,
+      rows: res.targets.map(function (x) {
+        return { display: x.display || null, charId: x.charId || null, label: x.display || x.name || '—', canRaid: !!x.canRaid,
+          whyText: x.canRaid ? null : (t[x.why] || S3C_ERRORS.common[x.why] || '今は襲えません'), percentText: chanceText(x.winChance), risky: isRisky(x.winChance),
+          guardText: x.guarded ? '護衛' + fmtInt(x.guards || 1) + '人' : null, wantedText: x.exposedDemon ? '正体が知られた魔王軍' : (x.wanted > 0 ? '手配度' + x.wanted : null) };
+      }) };
+  }
+  function raidPreviewView(r) {
+    if (!r || typeof r !== 'object') return null;
+    return { opponent: r.opponent || r.opponentName || '相手', as: r.as || 'bandit', asText: RAID_AS_NAMES[r.as] || '', percentText: chanceText(r.winChance), risky: isRisky(r.winChance),
+      guardsText: typeof r.guards === 'number' && r.guards > 0 ? '護衛' + r.guards + '人と先に戦います' : '護衛はいません',
+      todayLeft: typeof r.todayLeft === 'number' ? r.todayLeft : null, apCost: typeof r.actionPointCost === 'number' ? r.actionPointCost : 1 };
+  }
+  function raidConfirmText(pv) {
+    return pv.opponent + 'を' + pv.asText + '襲います。勝つ見込み ' + pv.percentText + '。' + pv.guardsText + '。行動力' + pv.apCost + 'を使います。' +
+      (pv.as === 'demon' ? '魔王軍として襲うと、正体が知られることがあります。' : '懸賞金が上がります。');
+  }
+  function raidResultCard(r) {
+    if (!r || typeof r !== 'object') return null;
+    var loot = [];
+    if (typeof r.stolen === 'number' && r.stolen > 0) loot.push('銀貨' + fmtInt(r.stolen) + 'を奪った');
+    if (r.item) loot.push('「' + r.item + '」を奪った');
+    if (typeof r.guardFought === 'number' && r.guardFought > 0) loot.push('護衛' + r.guardFought + '人と戦った（' + fmtInt(r.guardsBeaten || 0) + '人に勝った）');
+    if (typeof r.bountyAdded === 'number' && r.bountyAdded > 0) loot.push('懸賞金 +' + fmtInt(r.bountyAdded));
+    if (r.exposed) loot.push('正体が知られた');
+    if (r.attackerDied) loot.push('命を落とした');
+    return fightCard(r.opponent || r.opponentName, RAID_OUTCOMES[r.outcome] || (r.won ? '成功' : '失敗'), !!r.won, r.lines, loot, 'raid');
+  }
+  function raidHistoryView(res, nowMs) {
+    if (!res || !Array.isArray(res.history)) return null;
+    return res.history.map(function (x) {
+      var who = x.opponent ? String(x.opponent) : (x.mine ? '相手' : '正体の分からない襲撃者');
+      var title = x.mine ? who + 'へ' : who + 'から';
+      var silver = typeof x.silver === 'number' && x.silver > 0 ? '銀貨' + fmtInt(x.silver) : null;
+      return { when: typeof x.atMs === 'number' ? dateTimeText(x.atMs, 540) : '', kind: HISTORY_KINDS[x.kind] || String(x.kind || ''), title: title,
+        outcomeText: HISTORY_OUTCOMES[x.outcome] || String(x.outcome || ''), silverText: silver, mine: !!x.mine, lines: Array.isArray(x.lines) ? x.lines.map(String) : [] };
+    });
+  }
+  /* ---- 護衛 ---- */
+  function guardRowValue(open, nowMs) {
+    var f = factionsOf(open);
+    if (!f) return null;
+    var g = Array.isArray(f.guards) ? f.guards.filter(function (k) { return k && typeof k.endMs === 'number' && k.endMs > nowMs; }) : [];
+    if (g.length) return leftWord(Math.max.apply(null, g.map(function (k) { return k.endMs; })), nowMs);
+    return f.guardOffer ? '引き受け中' : 'なし';
+  }
+  function guardsView(res, open, nowMs) {
+    if (!res || !Array.isArray(res.npc)) return null;
+    var hours = typeof res.contractHours === 'number' ? res.contractHours : 24;
+    var mine = (Array.isArray(res.mine) ? res.mine : []).filter(function (k) { return k && typeof k.endMs === 'number' && k.endMs > nowMs; }).map(function (k) {
+      return { text: (k.kind === 'player' ? '騎士団のプレイヤー' : '騎士団の兵') + (k.rank ? '（階級' + k.rank + '）' : ''), leftText: leftWord(k.endMs, nowMs) };
+    });
+    var knight = memberOf(factionsOf(open), 'knight');
+    return { hours: hours, hoursText: hours === 24 ? '現実1日' : '現実' + hours + '時間',
+      npc: res.npc.map(function (x) { return { kind: 'npc', rank: x.rank, label: '階級' + x.rank + ' ' + (x.rankName || ''), fee: x.fee, feeText: silverFull(x.fee) }; }),
+      players: (Array.isArray(res.players) ? res.players : []).map(function (x) {
+        return { kind: 'player', guardCharId: x.guardCharId, label: (x.display || x.name || '騎士') + '・階級' + x.rank + ' ' + (x.rankName || ''), fee: x.fee, feeText: silverFull(x.fee) };
+      }),
+      mine: mine, hasGuard: mine.length > 0, isKnight: !!knight, offering: !!res.guardOffer, exposed: !!(factionsOf(open) && factionsOf(open).exposed), notes: GUARD_NOTES.slice() };
+  }
+  function guardHireParams(o) { return o.kind === 'player' ? { kind: 'player', guardCharId: o.guardCharId } : { kind: 'npc', rank: o.rank }; }
+  function guardHireConfirmText(o, v) { return o.label + 'を雇います。銀貨' + fmtInt(o.fee) + '・' + v.hoursText + '。前払いで、途中でやめても戻りません。'; }
+  /* ---- ギルドを奪う ---- */
+  function seizeView(res, nowMs) {
+    if (!res || typeof res !== 'object' || !res.guildId) return null;
+    var guards = Array.isArray(res.guards) ? res.guards : [];
+    var owner = res.owner && res.owner.kind === 'player' ? (res.owner.display || 'プレイヤー') : 'NPCの持ち主';
+    return { guildId: res.guildId, guildName: res.guildName || GUILD_NAMES[res.guildId] || res.guildId, can: !!res.can,
+      whyText: res.can ? null : (res.message && hasJa(res.message) ? String(res.message).replace(/。$/, '') : (S3C_ERRORS.seize[res.why] || '今は挑めません')),
+      ownerText: owner, guardsCount: guards.length,
+      guardLines: guards.map(function (g, i) { return (i + 1) + '人目：階級' + g.rank + ' ' + (g.rankName || ''); }),
+      budgetText: typeof res.guardBudget === 'number' ? '護衛の予算 ' + silverShort(res.guardBudget) : null, percentText: chanceText(res.winChance), risky: isRisky(res.winChance),
+      protectedText: res.protectedUntilMs ? '守られている：' + leftWord(res.protectedUntilMs, nowMs) : null, apCost: typeof res.actionPointCost === 'number' ? res.actionPointCost : 1,
+      notes: SEIZE_NOTES.slice() };
+  }
+  function seizeConfirmText(v) {
+    return v.guildName + 'に挑みます。' + (v.guardsCount ? '持ち主の護衛' + v.guardsCount + '人と戦ってから、' : '') + v.ownerText + 'と戦います。勝つ見込み ' + v.percentText +
+      '。勝つと長になります。行動力' + v.apCost + 'を使います。死にません。';
+  }
+  function seizeResultCard(s) {
+    if (!s || typeof s !== 'object') return null;
+    var loot = [];
+    if (s.won) loot.push((s.guildName || 'ギルド') + 'の長になった');
+    if (typeof s.guardsFought === 'number' && s.guardsFought > 0) loot.push('護衛' + s.guardsFought + '人と戦った');
+    return fightCard(s.guildName, s.won ? '奪った' : '奪えなかった', !!s.won, s.lines, loot, 'seize');
+  }
+  /* ---- 戦争の様子 ---- */
+  function warOf(open) { return open && open.war && typeof open.war === 'object' ? open.war : null; }
+  function warTimeText(w, nowMs) {
+    if (!w) return '';
+    if (w.phase === 'active' && typeof w.endMs === 'number') return leftWord(w.endMs, nowMs);
+    if (w.phase === 'soon' && typeof w.startMs === 'number') { var st = leftOf(w.startMs, nowMs); return st === 'まもなく' ? 'まもなく始まる' : 'あと' + st + 'で始まる'; }
+    if (w.phase === 'rest' && typeof w.restUntilMs === 'number') return '休み ' + leftWord(w.restUntilMs, nowMs);
+    return '';
+  }
+  function warRowValue(open, nowMs) {
+    var w = warOf(open);
+    if (!w) return null;
+    var t = warTimeText(w, nowMs);
+    return (WAR_PHASE_NAMES[w.phase] || '—') + (t && w.phase !== 'rest' ? '（' + t + '）' : '');
+  }
+  function warHomeRow(open) { var w = warOf(open); return !!w && (w.phase === 'active' || w.phase === 'soon'); }
+  function canLeadGuildKing(open) {
+    var gg = open && open.guildGov;
+    if (!gg || !gg.guildId) return false;
+    return (gg.owner && gg.owner.kind === 'npc') || gg.mySlot === 'leader' || gg.mySlot === 'battle';
+  }
+  function warView(res, open, E, nowMs) {
+    var w = res && res.phase ? res : warOf(open);
+    if (!w || !w.phase) return null;
+    var cmd = res && res.command ? res.command : null;
+    var me = open && open.player && open.player.display ? open.player.display : null;
+    var isDemon = res && typeof res.isDemon === 'boolean' ? res.isDemon : isDemonOf(open);
+    var demon = w.demon && typeof w.demon === 'object' ? w.demon : null;
+    var lineup = res && Array.isArray(res.myGuildLineup) ? res.myGuildLineup.map(function (x) {
+      return { order: x.order, label: x.name || (x.kind === 'npc' ? 'ギルドの守り手' : 'ギルドの人'), kindText: x.kind === 'npc' ? 'NPC' : 'プレイヤー', powerText: '強さ ' + num1(x.power),
+        me: !!me && x.name === me };
+    }) : null;
+    var mineIn = lineup ? lineup.filter(function (x) { return x.me; })[0] : null;
+    var role = res && res.myRole && typeof res.myRole === 'object' ? res.myRole.role || null : (typeof w.myRole === 'string' ? w.myRole : null);
+    var myGuildId = open && open.guildGov && open.guildGov.guildId ? open.guildGov.guildId : (open && open.guild && open.guild.guildId ? open.guild.guildId : null);
+    var guilds = res && Array.isArray(res.guilds) ? res.guilds.map(function (g) {
+      var lost = typeof g.startAssets === 'number' && typeof g.assets === 'number' ? Math.max(0, g.startAssets - g.assets) : null;
+      return { guildId: g.guildId, name: g.name || GUILD_NAMES[g.guildId] || g.guildId, continentName: g.continent ? contName(E, g.continent) : '', mine: g.guildId === myGuildId,
+        assetsText: '資産 ' + silverShort(g.assets) + (lost ? '（奪われた ' + silverShort(lost) + '）' : ''),
+        lossText: '勝ち抜かれた ' + fmtInt(g.losses || 0) + '回・止めた ' + fmtInt(g.stops || 0) + '回', collapsed: !!g.collapsed,
+        collapsedText: g.collapsed ? '完全崩壊：毎日少しずつ立て直し中' : null,
+        canChallenge: !!g.canChallenge && isDemon, whyText: g.canChallenge ? null : (S3C_ERRORS.war[g.why] || null) };
+    }) : [];
+    var cadre = cmd && Array.isArray(cmd.cadre) ? cmd.cadre.map(function (x) {
+      return { name: x.name || contName(E, x.continent), text: x.filled ? (x.holder ? x.holder + (x.mine ? '（あなた）' : '') : 'だれかが就いている') : (x.open ? '空き' : '—'), mine: !!x.mine };
+    }) : [];
+    var king = cmd && cmd.king ? (cmd.king.kind === 'player' ? (cmd.king.name ? cmd.king.name + (cmd.king.mine ? '（あなた）' : '') : 'プレイヤー（名前は分からない）') : '魔王（NPC）') : null;
+    var ch = res && res.challenges;
+    var guildKing = !!(res && res.guildCanChallengeKing) && !isDemon && canLeadGuildKing(open);
+    return { phase: w.phase, phaseText: WAR_PHASE_NAMES[w.phase] || '—', timeText: warTimeText(w, nowMs),
+      demonText: demon ? '魔王軍の勢力値 ' + num1(demon.value) + '／' + fmtInt(demon.max) : null, demonRatio: demon && demon.max ? Math.max(0, Math.min(1, demon.value / demon.max)) : 0,
+      kingText: king, weakText: cmd && cmd.weakened && cmd.weakUntilMs ? '魔王軍は弱まっている：' + leftWord(cmd.weakUntilMs, nowMs) : null,
+      cadreText: cmd ? '幹部格 ' + fmtInt(cmd.cadreCount || 0) + '人' : null, cadre: cadre, guilds: guilds, lineup: lineup,
+      myOrderText: mineIn ? 'あなたは守る' + lineup.length + '人の' + mineIn.order + '番目です' : null,
+      lineupNote: lineup ? null : (myGuildId ? '守る5人をまだ読めていません（もう一度開いてください）' : 'ギルドに入ると、守る5人に入ることがあります'),
+      roleText: role ? 'あなたは' + (WAR_ROLE_NAMES[role] || role) + 'です' : null, isDemon: !!isDemon, myGuildId: myGuildId,
+      challengesText: isDemon && ch ? '総力戦 今日あと' + fmtInt(ch.left) + '回（1日' + fmtInt(ch.perDay) + '回）' : null,
+      canTotalWar: !!isDemon && w.phase === 'active',
+      canKing: !!(res && res.canChallengeKing), kingWhyText: isDemon && res && !res.canChallengeKing && res.kingWhy ? (S3C_ERRORS.war[res.kingWhy] || null) : null,
+      canGuildKing: guildKing, guildKingWhyText: !guildKing && !isDemon && res && res.guildKingWhy && w.phase === 'active' ? (S3C_ERRORS.war[res.guildKingWhy] || null) : null,
+      logLines: res && Array.isArray(res.log) ? res.log.slice().reverse().map(function (x) { return { when: typeof x.atMs === 'number' ? dateTimeText(x.atMs, 540) : '', text: String(x.text || '') }; }) : [],
+      apCost: res && typeof res.actionPointCost === 'number' ? res.actionPointCost : 1, notes: WAR_NOTES.slice() };
+  }
+  function lineupRows(list) {
+    return (Array.isArray(list) ? list : []).map(function (x) {
+      return { order: x.order, label: x.name || (x.kind === 'npc' ? 'ギルドの守り手' : 'ギルドの人'), kindText: x.kind === 'npc' ? 'NPC' : 'プレイヤー', powerText: typeof x.power === 'number' ? '強さ ' + num1(x.power) : '' };
+    });
+  }
+  function totalWarPreviewView(r) {
+    if (!r || typeof r !== 'object') return null;
+    return { guildId: r.guildId, guildName: r.guildName || GUILD_NAMES[r.guildId] || '', lineup: lineupRows(r.lineup), percentText: chanceText(r.winChance), risky: isRisky(r.winChance),
+      multText: r.power && typeof r.power.mult === 'number' ? '魔王軍の力 ' + multText(r.power.mult) : null, warning: r.warning ? String(r.warning) : null,
+      apCost: typeof r.actionPointCost === 'number' ? r.actionPointCost : 1 };
+  }
+  function totalWarConfirmText(pv) {
+    return pv.guildName + 'に総力戦を挑みます。守る' + pv.lineup.length + '人と続けて戦います。勝ち抜く見込み ' + pv.percentText + '。挑むと正体が知られ、すべてのギルドの敵になります。' +
+      '負けると必ず死にます。行動力' + pv.apCost + 'を使います。' + (pv.warning ? '（' + pv.warning.replace(/。$/, '') + '）' : '');
+  }
+  function boutLines(bouts, winnerSide) {
+    return (Array.isArray(bouts) ? bouts : []).map(function (b) {
+      var name = b.name || (b.kind === 'npc' ? 'ギルドの守り手' : 'ギルドの人');
+      return b.order + '人目 ' + name + '：' + (b.winner === winnerSide ? '勝った' : '負けた');
+    });
+  }
+  function totalWarResultCard(w) {
+    if (!w || typeof w !== 'object') return null;
+    var loot = [];
+    if (w.loot && typeof w.loot.toWinner === 'number' && w.loot.toWinner > 0) loot.push('銀貨' + fmtInt(w.loot.toWinner) + 'を奪った');
+    if (w.collapsed) loot.push((w.guildName || 'ギルド') + 'が完全崩壊した');
+    if (w.becameRole) loot.push((WAR_ROLE_NAMES[w.becameRole] || w.becameRole) + 'になった');
+    if (w.died) loot.push('命を落とした');
+    return fightCard(w.guildName, w.won ? '勝ち抜いた（' + fmtInt(w.boutsWon) + '人）' : fmtInt((w.boutsWon || 0) + 1) + '人目に止められた', !!w.won,
+      boutLines(w.bouts, 'runner').concat(Array.isArray(w.lines) ? w.lines : []), loot, 'war');
+  }
+  function kingResultCard(r) {
+    if (!r || typeof r !== 'object') return null;
+    return fightCard('魔王', r.won ? '勝った' : '負けた', !!r.won, r.lines, r.won ? ['新しい魔王になった'] : [], 'king');
+  }
+  function guildKingResultCard(r, guildName) {
+    if (!r || typeof r !== 'object') return null;
+    var loot = [];
+    if (r.guildWon && r.kingDied) loot.push('魔王は命を落とした');
+    if (r.guildWon && r.weakUntilMs) loot.push('魔王軍はしばらく弱まる');
+    return fightCard((guildName || 'ギルド') + ' 対 魔王', r.guildWon ? 'ギルドが勝った' : '魔王が勝った', !!r.guildWon, boutLines(r.bouts, 'guild'), loot, 'king');
+  }
+  /* ---- 闘技大会 ---- */
+  function tournOf(open) { return open && open.tournament && typeof open.tournament === 'object' ? open.tournament : null; }
+  function tournRowValue(open, nowMs) {
+    var t = tournOf(open);
+    if (!t) return null;
+    if (t.entered === false) return '出ない';
+    return typeof t.nextContinentalMs === 'number' ? '次まで ' + leftWord(t.nextContinentalMs, nowMs) : '';
+  }
+  function strategyNameOf(s) {
+    if (!s || typeof s !== 'object') return '決闘の作戦';
+    var st = STRATEGY_STYLES.filter(function (x) { return x.id === s.style; })[0];
+    return (st ? st.name : '自動') + (typeof s.fleeAt === 'number' ? '・' + fleeText(s.fleeAt) : '');
+  }
+  function topRows(list) {
+    return (Array.isArray(list) ? list : []).map(function (x) { return { rank: x.rank, label: x.rank + '位 ' + (x.name || '—'), value: fmtInt(x.wins) + '勝' }; });
+  }
+  function tournView(res, open, E, nowMs) {
+    if (!res || !res.next) return null;
+    var n = res.next, s = res.settings || {};
+    var lastC = res.last && res.last.continental, lastW = res.last && res.last.world;
+    var champ = res.champions || {};
+    var chLine = function (c, label) { return c ? label + ' ' + (c.name || '—') + (c.mine ? '（あなた）' : '') + (typeof c.untilMs === 'number' ? '・' + leftWord(c.untilMs, nowMs) : '') : label + ' まだいない'; };
+    var rules = res.rules || {};
+    var when = function (ms) { return typeof ms === 'number' ? dateTimeText(ms, 540) + '（' + leftWord(ms, nowMs) + '）' : '—'; };
+    var shares = function (a) { return Array.isArray(a) ? a.map(function (x, i) { return (i + 1) + '位 ' + pctText(x); }).join('・') : ''; };
+    return { entered: res.entered !== false, strategyText: s.strategy ? strategyNameOf(s.strategy) : '決闘の作戦のまま', hasOwnStrategy: !!s.strategy,
+      strategyStyle: s.strategy && s.strategy.style ? s.strategy.style : null,
+      nextLines: [{ label: '次の大陸大会（第' + fmtInt(n.continentalNumber) + '回）', value: when(n.continentalMs) },
+        { label: '次の世界大会（第' + fmtInt(n.worldNumber) + '回）', value: when(n.worldMs) }],
+      lastContinental: lastC && lastC.number ? { number: lastC.number, title: '前回の大陸大会（第' + lastC.number + '回・' + fmtInt(lastC.entrants) + '人）', rows: topRows(lastC.top) } : null,
+      lastWorld: lastW && lastW.number && lastW.entrants ? { number: lastW.number, title: '前回の世界大会（第' + lastW.number + '回・' + fmtInt(lastW.entrants) + '人）', rows: topRows(lastW.top) } : null,
+      championLines: [chLine(champ.continental, '大陸王者'), chLine(champ.world, '世界王者')],
+      titleLines: (Array.isArray(res.myTitles) ? res.myTitles : []).map(function (t) { return t.title + (t.continent ? '（' + contName(E, t.continent) + '）' : '') + (typeof t.untilMs === 'number' ? '・' + leftWord(t.untilMs, nowMs) : ''); }),
+      prizeLines: [rules.continentalShares ? '大陸大会の賞金：' + shares(rules.continentalShares) : null, rules.worldShares ? '世界大会の賞金：' + shares(rules.worldShares) : null,
+        typeof rules.cardStaleDays === 'number' ? rules.cardStaleDays + '日開いていないと出られません' : null].filter(Boolean),
+      notes: TOURN_NOTES.slice() };
+  }
+  function tournSettingsParams(enter, style) {
+    var p = {};
+    if (typeof enter === 'boolean') p.enter = enter;
+    if (style === null) p.strategy = null; else if (style) p.strategy = { style: style };
+    return p;
+  }
+  function tournResultsView(res, E) {
+    if (!res || !res.result || typeof res.result !== 'object') return null;
+    var r = res.result, kind = res.kind || r.kind;
+    var rounds = (Array.isArray(r.rounds) ? r.rounds : []).map(function (rd, i) {
+      return { no: i + 1, matches: (Array.isArray(rd) ? rd : []).map(function (m) {
+        if (m && m.bye) return { text: m.bye + '：不戦勝', winner: null };
+        if (m && m.rest) return { text: m.rest + '：休み', winner: null };
+        if (!m || !m.a) return { text: '—', winner: null };
+        var w = m.winner === 'a' ? m.a : (m.winner === 'b' ? m.b : null);
+        return { text: m.a + ' 対 ' + (m.b || '—'), winner: w || null };
+      }) };
+    });
+    var pz = r.prizes || {};
+    var payouts = (Array.isArray(pz.payouts) ? pz.payouts : []).map(function (x) {
+      return { label: x.rank + '位 ' + (x.name || '—'), value: [x.silver > 0 ? '銀貨' + fmtInt(x.silver) : null, typeof x.merit === 'number' && x.merit > 0 ? '功績' + num1(x.merit) : null].filter(Boolean).join('・') || '—' };
+    });
+    var num = typeof res.number === 'number' ? res.number : r.number;
+    return { kind: kind, number: num, continent: res.continent || r.continent || null,
+      title: (kind === 'world' ? '世界大会' : (res.continent ? contName(E, res.continent) + 'の大陸大会' : '大陸大会')) + ' 第' + fmtInt(num) + '回',
+      when: typeof (res.atMs || r.atMs) === 'number' ? dateTimeText(res.atMs || r.atMs, 540) : '', entrantsText: fmtInt(r.entrants) + '人・' + fmtInt(r.roundsCount || rounds.length) + '回戦',
+      rounds: rounds, standings: (Array.isArray(r.standings) ? r.standings : []).map(function (x) { return { label: x.rank + '位 ' + (x.name || '—'), value: fmtInt(x.wins) + '勝' + fmtInt(x.losses) + '敗' }; }),
+      payouts: payouts, poolText: typeof pz.pool === 'number' ? '賞金の元 ' + silverShort(pz.pool) : null,
+      championText: r.champion ? r.champion.title + '：' + (r.champion.name || '—') : null, prev: num > 1 ? num - 1 : null, next: num + 1 };
+  }
+  // ページ・上の場所の文字・文のない知らせ（段階③ まとまり③④）
+  PAGES.factions = { tab: 'act', title: '勢力' };
+  PAGES.wanted = { tab: 'act', title: '懸賞金と手配書' };
+  PAGES.raid = { tab: 'battle', title: '襲撃' };
+  PAGES.raidHistory = { tab: 'battle', title: '襲撃などの記録' };
+  PAGES.guards = { tab: 'battle', title: '護衛' };
+  PAGES.seize = { tab: 'more', title: 'ギルドを奪う' };
+  PAGES.war = { tab: 'battle', title: '戦争の様子' };
+  PAGES.totalWar = { tab: 'battle', title: '総力戦' };
+  PAGES.tournament = { tab: 'battle', title: '闘技大会' };
+  PAGES.tournamentResults = { tab: 'battle', title: '大会の結果' };
+  S3_STAGE_LABELS.factions = '勢力の場面が入る場所';
+  S3_STAGE_LABELS.wanted = '手配書の場面が入る場所';
+  S3_STAGE_LABELS.raid = S3_STAGE_LABELS.raidHistory = S3_STAGE_LABELS.seize = '戦いの場面が入る場所';
+  S3_STAGE_LABELS.guards = '騎士団の場面が入る場所';
+  S3_STAGE_LABELS.war = S3_STAGE_LABELS.totalWar = '戦争の場面が入る場所';
+  S3_STAGE_LABELS.tournament = S3_STAGE_LABELS.tournamentResults = '闘技場の場面が入る場所';
+  Object.keys(S3C_EVENT_FALLBACK).forEach(function (k) { if (!EVENT_FALLBACK[k]) EVENT_FALLBACK[k] = S3C_EVENT_FALLBACK[k]; });
+  if (!EVENT_FALLBACK.auction_auction_opened) EVENT_FALLBACK.auction_auction_opened = 'ギルドが競りに出された。'; // ⚠2 サーバーの種類の名前（文はサーバーがつける）
+  /* ---------- 段階③ まとまり③④ ここまで ---------- */
+  /* ===== 12-24 見た目の強化（絵・地図・動き）ここから =====
+   * 絵のまとめ（art/packs/manifest.js の globalThis.SeptinentArt）から、キーで絵を探す。なければ null（画面は何も出さない）
+   * 画面ごとの上の演出・出来事の挿絵・地図の並び・数の動きの決まりごと。DOM なし（app.js の「12-24 見た目の強化」が使う）
+   */
+  var VIS_ART_FILE = /^art\/[A-Za-z0-9_\/.-]+\.(webp|jpg|jpeg|png)$/;
+  var VIS_ART_CSS = /^--[A-Za-z0-9_-]+$/;
+  function visNum(x) { return typeof x === 'number' && isFinite(x); }
+  // キー → { key, item, pack, bg }（bg は background-image に入れる文字）。ないとき・形がおかしいとき null
+  function visArtItem(man, key) {
+    if (!man || typeof key !== 'string' || !man.items || !man.packs) return null;
+    var it = Object.prototype.hasOwnProperty.call(man.items, key) ? man.items[key] : null;
+    var pk = it && Object.prototype.hasOwnProperty.call(man.packs, it.pack) ? man.packs[it.pack] : null;
+    if (!it || !pk || !visNum(it.x) || !visNum(it.y) || !(it.w > 0) || !(it.h > 0) || !(pk.w > 0) || !(pk.h > 0)) return null;
+    var bg = null;
+    if (pk.existing && typeof pk.css === 'string' && VIS_ART_CSS.test(pk.css)) bg = 'var(' + pk.css + ')';
+    else if (!pk.existing && typeof pk.file === 'string' && VIS_ART_FILE.test(pk.file) && pk.file.indexOf('..') < 0) bg = 'url("' + pk.file + '")';
+    if (!bg) return null;
+    return { key: key, item: it, pack: pk, packId: it.pack, bg: bg, file: pk.existing ? null : pk.file };
+  }
+  // 候補のキーの中で、まとめにある最初のもの
+  function visArtPick(man, keys) {
+    var list = Array.isArray(keys) ? keys : [keys];
+    for (var i = 0; i < list.length; i++) { var a = visArtItem(man, list[i]); if (a) return a; }
+    return null;
+  }
+  // 12-24 小さな札用：同じ絵の小さな写しのまとめ（packs の thumbOf が元のまとめの名前）があれば、そちらの位置に直したものを返す。
+  //   位置は元のキーの位置を（写しの幅 ÷ 元の幅）倍する。写しがない・形がおかしいときは元のまま
+  function visThumbOf(man, a) {
+    if (!a || !man || !man.packs || !a.pack || a.pack.existing) return a;
+    var ids = Object.keys(man.packs);
+    for (var i = 0; i < ids.length; i++) {
+      var tp = man.packs[ids[i]];
+      if (!tp || tp.thumbOf !== a.packId || tp.existing || !(tp.w > 0) || !(tp.h > 0) || typeof tp.file !== 'string' || !VIS_ART_FILE.test(tp.file) || tp.file.indexOf('..') >= 0) continue;
+      var sx = tp.w / a.pack.w, sy = tp.h / a.pack.h, it = a.item;
+      if (!(sx > 0 && sx < 1) || Math.abs(sx - sy) > 0.01) continue;
+      var ti = { pack: ids[i], x: Math.round(it.x * sx), y: Math.round(it.y * sy), w: Math.round(it.w * sx), h: Math.round(it.h * sy), no: it.no, name: it.name };
+      if (!(ti.w > 0) || !(ti.h > 0) || ti.x + ti.w > tp.w || ti.y + ti.h > tp.h) continue;
+      return { key: a.key, item: ti, pack: tp, packId: ids[i], bg: 'url("' + tp.file + '")', file: tp.file, thumb: true };
+    }
+    return a;
+  }
+  // 候補のキーの中で最初にある絵の、小さな写し（なければ元の絵）
+  function visArtPickSmall(man, keys) { return visThumbOf(man, visArtPick(man, keys)); }
+  // 箱（boxW×boxH）を絵で埋める（はみ出した分は切る）。fy は縦のどこを見せるか（0 上・0.5 中・1 下）。
+  // 箱の大きさがわからないときは、箱が絵と同じ縦横比として割合で出す
+  function visArtFit(a, boxW, boxH, fy) {
+    if (!a) return null;
+    var it = a.item, pk = a.pack, f = visNum(fy) ? Math.max(0, Math.min(1, fy)) : 0.5;
+    var r = function (x) { return Math.round(x * 10) / 10; };
+    if (boxW > 0 && boxH > 0) {
+      var s = Math.max(boxW / it.w, boxH / it.h);
+      return { size: r(pk.w * s) + 'px ' + r(pk.h * s) + 'px',
+        pos: r((boxW - it.w * s) / 2 - it.x * s) + 'px ' + r((boxH - it.h * s) * f - it.y * s) + 'px' };
+    }
+    var px = pk.w === it.w ? 0 : it.x / (pk.w - it.w) * 100, py = pk.h === it.h ? 0 : it.y / (pk.h - it.h) * 100;
+    return { size: r(pk.w / it.w * 100) + '% ' + r(pk.h / it.h * 100) + '%', pos: r(px) + '% ' + r(py) + '%' };
+  }
+  var VIS_SEX = function (s) { return s === 'female' ? 'f' : 'm'; };
+  // 出来事（留守のあいだ・報告）の種類 → 挿絵のキーの候補
+  var VIS_EVENT_KEYS = {
+    birth: ['life:birth'], marriage: ['life:marriage'], adoption: ['life:adoption'], adopt: ['life:adoption'], divorce: ['life:divorce'],
+    coming_of_age: ['life:coming_of_age'], near_death: ['life:near_death'], death: ['life:death_age'],
+    hunt: ['ev:after_battle'], loot: ['ev:after_battle'], injury: ['life:near_death', 'ev:after_battle'], duel: ['ev:after_battle'],
+    illness: ['ev:epidemic', 'evc:daily'], status_up: ['evc:growth'], skill_rank: ['evc:growth'], auto_choice: ['evc:daily'],
+    master_request: ['ev:master'], master_accepted: ['ev:master'], master_ended: ['ev:master'], evolution: ['evc:growth'], rare_offer: ['evc:growth'],
+    tower_floor: ['evc:growth'], tower_top: ['evc:growth'], guild_left: ['evc:social'], prof_rank_up: ['evc:work'], market_sold: ['evc:work'],
+    trade_done: ['evc:work'], auction_won: ['evc:work'], reputation_up: ['evc:social'], raided: ['ev:after_battle'], raid_defended: ['ev:after_battle'],
+    guard_fought: ['ev:after_battle'], tournament: ['ev:after_battle'], world_event: [], hunted: ['ev:after_battle']
+  };
+  function visEventKeys(e) {
+    if (!e || typeof e !== 'object') return [];
+    var t = String(e.type || ''), out = [];
+    if (t === 'death' && /battle|戦/.test(String(e.cause || ''))) out.push('life:death_battle');
+    if (t === 'next_life') out.push(e.mode === 'rebirth' ? 'life:rebirth' : 'life:inherit');
+    var wid = e.worldEvent || e.eventId || (t === 'world_event' && e.id);
+    if (typeof wid === 'string' && /^[a-z_]+$/.test(wid)) out.push('ev:' + wid);
+    return out.concat(VIS_EVENT_KEYS[t] || ['evc:daily']);
+  }
+  // 良い知らせの中でも、ちょっとした祝いの飾りを出すもの
+  var VIS_FLOURISH = ['skill_rank', 'prof_rank_up', 'evolution', 'tower_top', 'tournament', 'auction_won', 'reputation_up'];
+  function visEventFlourish(type) { return VIS_FLOURISH.indexOf(type) >= 0; }
+  // 戦いの結果 → 敵の絵（魔物の系統・大陸の主・勢力の兵）
+  var VIS_FIG_FACTION = { knight: 'knight', bandit: 'bandit', thief: 'bandit', demon: 'demon', demonlord: 'demon' };
+  function visFoeKeys(foe, kind) {
+    if (kind === 'spar') return ['fig:knight'];
+    if (!foe || typeof foe !== 'object') return [];
+    if (foe.type === 'boss' && foe.continent) return ['boss:' + foe.continent + '_lord'].concat(foe.family ? ['mon:' + foe.family] : []);
+    if (foe.type === 'soldier') return foe.faction && VIS_FIG_FACTION[foe.faction] ? ['fig:' + VIS_FIG_FACTION[foe.faction]] : [];
+    return foe.family ? ['mon:' + foe.family] : [];
+  }
+  function visBattleKeys(kind, r) {
+    if (!r) return [];
+    return visFoeKeys(kind === 'boss' ? r.boss : r.foe, kind);
+  }
+  // 人物（ネームドNPC）の立ち絵
+  function visNpcKey(slot) { return typeof slot === 'string' && /^[a-z]+_\d+$/.test(slot) ? 'npc:' + slot : null; }
+  var VIS_RARE_AGE = { 1: 'young', 2: 'adult', 3: 'old' };
+  // 進化：今の姿と、2つの道の1段目・2段目の絵（自分の性別）
+  function visEvoArt(open, E) {
+    var ev = open && open.evolution, ch = open && open.character;
+    if (!ev || !ch) return null;
+    var sx = VIS_SEX(ch.sex), f = ev.form || {}, now = [];
+    if (f.kind === 'form' && typeof f.id === 'string') {
+      var m = /^(.+)_(\d+)$/.exec(f.id);
+      if (m) now.push('evo:' + m[1] + ':' + m[2] + ':' + sx);
+    } else if (f.kind === 'rare') {
+      var rid = f.rare || f.id, age = VIS_RARE_AGE[f.artTier] || artAgeStage(E, ch.race, ch.age);
+      if (rid) now.push('rare:' + rid + ':' + sx + ':' + age);
+    }
+    var paths = (Array.isArray(ev.paths) ? ev.paths : []).filter(function (p) { return p && typeof p.id === 'string'; }).map(function (p) {
+      var info = PATH_INFO[p.id] || {}, forms = Array.isArray(p.forms) && p.forms.length ? p.forms : (info.forms || []);
+      return { id: p.id, name: p.name || info.name || p.id, tiers: [1, 2].map(function (t) {
+        return { tier: t, key: 'evo:' + p.id + ':' + t + ':' + sx, name: typeof forms[t - 1] === 'string' ? forms[t - 1] : (forms[t - 1] && forms[t - 1].name) || (t + '段目') };
+      }) };
+    });
+    var ro = ev.rareOffer && (ev.rareOffer.rare || ev.rareOffer.id);
+    return { now: now, paths: paths, rare: ro ? ['rare:' + ro + ':' + sx + ':' + artAgeStage(E, ch.race, ch.age)] : [] };
+  }
+  // 上の演出の場所：ページごとの背景（bg）・絵（fig）と、その形（figure 立ち絵・vignette 挿絵・emblem 紋章）
+  //   ctx = { lastHunt: [キー], npcSlot, npcName, npcFirst, guildId, factionId }
+  function visStageScene(ui, open, ctx) {
+    ctx = ctx || {};
+    var cur = uiCurrent(ui), page = cur ? cur.page : null, ch = open && open.character, c = ch ? ch.continent : null;
+    var S = function (bg, fig, shape, caption) { return { bg: bg || [], fig: fig || [], shape: fig && fig.length ? shape || 'figure' : null, caption: caption || null }; };
+    if (!page) {
+      if (ui.tab === 'act') return S(null, ['evc:growth'], 'vignette', '修行と依頼');
+      if (ui.tab === 'battle') return S(null, ctx.lastHunt && ctx.lastHunt.length ? ctx.lastHunt : ['ev:after_battle'], ctx.lastHunt && ctx.lastHunt.length ? 'figure' : 'vignette', '戦い');
+      if (ui.tab === 'fam') return S(null, ['life:marriage'], 'vignette', '家族');
+      return S(null, null, null, null);
+    }
+    switch (page) {
+      case 'train': return S(['bg:dojo_martial'], ['evc:growth'], 'vignette', '修行');
+      case 'request': case 'starter': return S(null, ['evc:work'], 'vignette', '依頼');
+      case 'tower': case 'towerWar': return S(c ? ['bg:tower_' + c] : null, null, null, '塔');
+      case 'hunt': return S(null, ctx.lastHunt && ctx.lastHunt.length ? ctx.lastHunt : ['mon:beast'], 'figure', '狩り場');
+      case 'boss': return S(null, c ? ['boss:' + c + '_lord'] : null, 'figure', '大陸の主');
+      case 'spar': case 'guards': return S(['bg:dojo_martial'], ['fig:knight'], 'figure', '騎士団');
+      case 'duel': case 'duelSettings': case 'duelHistory': case 'tournament': case 'tournamentResults': return S(['bg:duel'], null, null, page.indexOf('tournament') === 0 ? '闘技場' : '決闘場');
+      case 'schools': case 'techniques': return S(['bg:dojo_martial', 'bg:dojo_magic'], null, null, '道場');
+      case 'masters': return S(['bg:dojo_magic', 'bg:dojo_martial'], ['ev:master'], 'vignette', '師匠と弟子');
+      case 'evolution': { var ea = visEvoArt(open); return S(null, ea ? ea.now : null, 'figure', '姿'); }
+      case 'spouse': return S(null, ['life:marriage'], 'vignette', '配偶者');
+      case 'kids': return S(null, ['life:birth'], 'vignette', '子ども');
+      case 'board': return S(['bg:board'], null, null, '相手募集中');
+      case 'npcs': return S(null, ['evc:social'], 'vignette', '街の人々');
+      case 'npc': return S(null, null, null, ctx.npcName || null); // 立ち絵は下の人物の札に大きく出す
+      case 'guilds': case 'guildGov': return S(['bg:guildhall'], ctx.guildId ? ['guild:' + ctx.guildId] : null, 'emblem', 'ギルドの館');
+      case 'auctions': return S(['bg:auction', 'bg:guildhall'], null, null, '競りの会場');
+      case 'market': case 'marketList': case 'trades': case 'craft': case 'shop': case 'gear': case 'item': return S(['bg:market'], null, null, '市場');
+      case 'travel': return S(['bg:port', 'bg:travel'], null, null, '港と関所');
+      case 'profs': return S(['bg:profession', 'bg:market'], null, null, '職業の組合');
+      case 'chronicle': return S(['bg:chronicle'], null, null, '年代記');
+      case 'tax': return S(['bg:tax', 'bg:market'], null, null, '税と物価');
+      case 'worldMap': case 'worldGoal': return S(['bg:map_room'], null, null, '世界情勢');
+      case 'factions': case 'wanted': return S(null, ctx.factionId ? ['faction:' + ctx.factionId] : ['faction:knight'], 'emblem', '勢力');
+      case 'raid': case 'raidHistory': case 'seize': return S(null, ['fig:bandit'], 'figure', '襲撃');
+      case 'war': case 'totalWar': return S(null, ['fig:demon', 'ev:monster_horde'], 'figure', '戦争');
+      case 'records': case 'offline': return S(['bg:summary'], null, null, page === 'offline' ? '留守のあいだ' : '記録');
+      case 'pending': return S(['bg:coming_of_age'], null, null, '保留中の選択');
+      default: return S(null, null, null, null);
+    }
+  }
+  // 画面の行き来の向き：前へ（fwd）・戻る（back）・タブを変えた（tab）・同じ（null）
+  function visNavDir(prev, ui) {
+    if (!prev || !ui) return null;
+    if (prev.tab !== ui.tab) return 'tab';
+    var a = prev.stack || [], b = ui.stack || [];
+    var key = function (s) { return s.map(function (x) { return x.page + ':' + x.arg; }).join('/'); };
+    if (key(a) === key(b)) return null;
+    return b.length >= a.length ? 'fwd' : 'back';
+  }
+  // 数の動き：t（0〜1）のときの値（はじめ速く、だんだんゆっくり）
+  function visTween(from, to, t) {
+    if (!visNum(from) || !visNum(to)) return to;
+    var u = Math.max(0, Math.min(1, visNum(t) ? t : 1)), e = 1 - Math.pow(1 - u, 3);
+    return u >= 1 ? to : from + (to - from) * e;
+  }
+  // 途中の値の並び（steps 回。最後は必ず to）
+  function visTweenSteps(from, to, steps) {
+    var n = Math.max(1, Math.min(60, Math.round(steps) || 1)), out = [];
+    for (var i = 1; i <= n; i++) out.push(visTween(from, to, i / n));
+    return out;
+  }
+  // 増えた・減った分の札（＋1,234／−5万）。0 や数でないときは null
+  function visDeltaText(d) {
+    if (!visNum(d) || Math.abs(d) < 0.05) return null;
+    var a = Math.abs(d), s = a >= 1e6 ? fmtShort(a) : (a < 10 && a !== Math.round(a) ? String(Math.round(a * 10) / 10) : fmtInt(Math.round(a)));
+    return (d > 0 ? '+' : '−') + s;
+  }
+  // 階級が上がった・姿が変わった（前の返事と今の返事のキャラ）→ 'rank' / 'evolve' / null
+  function visFlourishOf(prev, ch, prevForm, form) {
+    if (!prev || !ch || prev.charId !== ch.charId) return null;
+    var pf = prevForm && prevForm.id, nf = form && form.id;
+    if (prevForm && nf && pf !== nf) return 'evolve';
+    var rk = function (x) { return x && x.rank ? (visNum(x.rank.stage) ? x.rank.stage : (visNum(x.rank.id) ? x.rank.id : null)) : null; };
+    var pr = rk(prev), nr = rk(ch);
+    return pr !== null && nr !== null && nr > pr ? 'rank' : null;
+  }
+
+  /* ---- 世界地図（7つの大陸を内海のまわりに輪にして並べる） ---- */
+  var VIS_MAP_ORDER = ['aldia', 'silvan', 'grant', 'zarga', 'valka', 'necroa', 'celest'];
+  var VIS_MAP_COLORS = { light: '#efe6d2', water: '#4f9f9a', earth: '#8d6a45', wind: '#62985a', fire: '#b9473c', dark: '#6f4b8f', thunder: '#d2a93c' };
+  var VIS_MAP_INK = { light: '#8a7a5a', water: '#1f4f4c', earth: '#4a3420', wind: '#2c4a28', fire: '#5a1c16', dark: '#2e1c40', thunder: '#6a5016' };
+  var VIS_MAP_W = 360, VIS_MAP_H = 320;
+  // 決まった形のなめらかな島（種で形が決まる。同じ種なら毎回同じ）
+  function visBlobPath(cx, cy, r, seed, n) {
+    var k = Math.max(5, Math.min(14, n || 9)), s = 0;
+    String(seed || '').split('').forEach(function (ch) { s = (s * 31 + ch.charCodeAt(0)) % 2147483647; });
+    var rnd = function () { s = (s * 48271 + 11) % 2147483647; return s / 2147483647; };
+    var pts = [];
+    for (var i = 0; i < k; i++) {
+      var a = i / k * Math.PI * 2, rr = r * (0.78 + rnd() * 0.36);
+      pts.push([cx + Math.cos(a) * rr * 1.12, cy + Math.sin(a) * rr * 0.9]);
+    }
+    var f = function (x) { return Math.round(x * 10) / 10; }, d = '';
+    for (var j = 0; j < k; j++) {
+      var p0 = pts[(j - 1 + k) % k], p1 = pts[j], p2 = pts[(j + 1) % k], p3 = pts[(j + 2) % k];
+      if (j === 0) d += 'M' + f(p1[0]) + ' ' + f(p1[1]);
+      d += 'C' + f(p1[0] + (p2[0] - p0[0]) / 6) + ' ' + f(p1[1] + (p2[1] - p0[1]) / 6) + ' ' + f(p2[0] - (p3[0] - p1[0]) / 6) + ' ' + f(p2[1] - (p3[1] - p1[1]) / 6) + ' ' + f(p2[0]) + ' ' + f(p2[1]);
+    }
+    return d + 'Z';
+  }
+  // world_map の result（＋今の返事・塔の争いの result があれば塔の持ち主）→ 地図の並び
+  function visMapLayout(res, open, towerRes, E, nowMs) {
+    var list = res && Array.isArray(res.continents) ? res.continents.filter(function (c) { return c && typeof c.continent === 'string'; }) : [];
+    var byId = {};
+    list.forEach(function (c) { byId[c.continent] = c; });
+    var mine = open && open.character ? open.character.continent : null, elems = E && E.CONTINENT_ELEMENT ? E.CONTINENT_ELEMENT : CONTINENT_ELEMENTS;
+    var towers = towerRes && towerRes.towers && typeof towerRes.towers === 'object' ? towerRes.towers : null;
+    var warOn = !!(res && res.war && (res.war.phase === 'active' || res.war.phase === 'pending')) || !!(open && open.war && (open.war.phase === 'active' || open.war.phase === 'pending'));
+    var cx = VIS_MAP_W / 2, cy = VIS_MAP_H / 2 + 4, rx = 122, ry = 104;
+    var order = VIS_MAP_ORDER.filter(function (id) { return byId[id] || !list.length; });
+    list.forEach(function (c) { if (order.indexOf(c.continent) < 0) order.push(c.continent); });
+    var conts = order.map(function (id, i) {
+      var c = byId[id] || { continent: id }, a = -Math.PI / 2 + i / order.length * Math.PI * 2;
+      var x = Math.round(cx + Math.cos(a) * rx), y = Math.round(cy + Math.sin(a) * ry), el = elems[id] || 'light';
+      var lv = stageLevelOf(c.stageId, c.level), ev = c.event && typeof c.event === 'object' ? c.event : null;
+      var t = towers && towers[id] ? towers[id] : null;
+      var raid = !!(ev && /raid|horde/.test(String(ev.id || ''))) || !!(open && open.world && open.world[id] && /raid|horde/.test(String(open.world[id].id || '')));
+      return { id: id, name: c.name || contName(E, id), element: el, elementName: ELEMENT_NAMES[el] || '', color: VIS_MAP_COLORS[el] || '#999', ink: VIS_MAP_INK[el] || '#333',
+        x: x, y: y, r: 34, path: visBlobPath(x, y, 34, id, 9), labelY: y + 4,
+        stageName: c.stageName || STAGE_NAMES3[c.stageId] || '—', level: lv, tone: stageTone(lv),
+        eventText: ev ? (eventLine(ev, nowMs) || ev.name || '') : '目立った出来事なし', eventTone: ev ? (ev.good === true ? 'good' : (ev.good === false ? 'bad' : null)) : null,
+        hasEvent: !!(ev && ev.name), raid: raid, war: warOn && (id === mine || !!(res && res.war && Array.isArray(res.war.continents) && res.war.continents.indexOf(id) >= 0)),
+        towerText: t ? (t.holderName || (t.holder ? guildNameOf(t.holder) : 'なし')) : null, mine: id === mine };
+    });
+    return { w: VIS_MAP_W, h: VIS_MAP_H, sea: { cx: cx, cy: cy, rx: 70, ry: 56, path: visBlobPath(cx, cy, 64, 'sea', 11) }, continents: conts, mine: mine };
+  }
+  // 大陸の札（地図で押したとき）
+  function visMapCard(c) {
+    if (!c) return null;
+    var lines = ['情勢 ' + c.stageName + (c.elementName ? '・' + c.elementName + 'の属性' : ''), c.eventText,
+      '塔の持ち主 ' + (c.towerText === null ? '（塔の争いの画面で見られます）' : c.towerText)];
+    var marks = [];
+    if (c.war) marks.push({ cls: 'bad', text: '戦争' });
+    if (c.raid) marks.push({ cls: 'bad', text: '襲来' });
+    if (c.mine) marks.push({ cls: 'mine', text: '今いる大陸' });
+    var actions = [];
+    if (!c.mine) actions.push({ id: 'travel', label: 'ここへ旅する', page: 'travel' });
+    if (c.mine) actions.push({ id: 'goal', label: 'この大陸の目標', page: 'worldGoal' });
+    actions.push({ id: 'tower', label: '塔の争い', page: 'towerWar' });
+    if (c.mine) actions.push({ id: 'climb', label: '塔に登る', page: 'tower' });
+    return { title: c.name, tone: c.tone, lines: lines.filter(Boolean), marks: marks, actions: actions };
+  }
+  var VIS_API = { artItem: visArtItem, artPick: visArtPick, artPickSmall: visArtPickSmall, thumbOf: visThumbOf, artFit: visArtFit, eventKeys: visEventKeys, eventFlourish: visEventFlourish,
+    foeKeys: visFoeKeys, battleKeys: visBattleKeys, npcKey: visNpcKey, evoArt: visEvoArt, stageScene: visStageScene, navDir: visNavDir,
+    tween: visTween, tweenSteps: visTweenSteps, deltaText: visDeltaText, flourishOf: visFlourishOf, blobPath: visBlobPath,
+    mapLayout: visMapLayout, mapCard: visMapCard, MAP_ORDER: VIS_MAP_ORDER, MAP_COLORS: VIS_MAP_COLORS };
+  /* ===== 12-24 見た目の強化 ここまで ===== */
+  /* ===== 12-24 段階④（称号・アルバム・年代記・ランキング）ここから =====
+   * 値はすべてサーバーの返事（重い返事の stage4、title_list・title_equip・album_get・album_visibility・ranking_get・chronicle_list の result）。
+   * 称号・順位・一番乗りの計算はサーバー。ここは見せ方だけ（proposals/stage4/screens-needed.md）。DOM なし（app.js の「12-24 段階④」が使う）
+   * 帯の「戦力」はサーバーが character.power（＝stage4.strength）を返すので、combatPowerOf のまま（ここでは計算しない）
+   */
+  function s4Num(x) { return typeof x === 'number' && isFinite(x); }
+  function hasStage4(open) { return !!open && !!open.stage4 && typeof open.stage4 === 'object'; }
+  function s4Brief(open) { return hasStage4(open) ? open.stage4 : null; }
+  // 称号を全角10文字で切る（半角は0.5文字、「…」も1文字）。サーバーの short があればそれを使う
+  function s4CharW(c) { var x = c.codePointAt ? c.codePointAt(0) : c.charCodeAt(0); return x <= 0x7e || (x >= 0xff61 && x <= 0xff9f) ? 0.5 : 1; } // src/stage4/titles.js の charWidth と同じ
+  function titleShort(name) {
+    var s = typeof name === 'string' ? name : '', chars = Array.from ? Array.from(s) : s.split(''), w = 0;
+    chars.forEach(function (c) { w += s4CharW(c); });
+    if (w <= 10) return s;
+    var out = '', ww = 0;
+    for (var i = 0; i < chars.length; i++) { var cw = s4CharW(chars[i]); if (ww + cw > 9) break; out += chars[i]; ww += cw; }
+    return out + '…';
+  }
+  function titleShortOf(t) { return t ? (typeof t.short === 'string' && t.short ? t.short : titleShort(t.name)) : ''; }
+  // 名前の横の形：「称号 名前#番号」
+  function titleDisplay(short, display) { return short ? short + ' ' + (display || '') : (display || ''); }
+  var TITLE_KIND_NAMES = { first: '一番乗り', position: '立場', condition: '条件' };
+  var TITLE_KIND_ORDER = ['first', 'position', 'condition'];
+  var TITLE_CATEGORY_NAMES = { tower: '塔', skill: '技能', profession: '職業', faction: '勢力', school: '流派', evolution: '進化', family: '家族',
+    life: '暮らし', tournament: '大会', duel: '決闘', world: '世界の目標', rank: 'ランク', silver: '銀貨' };
+  var TITLE_RARITY_NAMES = { common: 'ふつう', uncommon: 'やや珍しい', rare: '珍しい', epic: 'とても珍しい', legendary: '伝説' };
+  var TITLE_BLOCK_TEXT = { demon_secret: '魔王軍の正体が知られるまで（または抜けるまで）付けられません', position_lost: 'その立場を失ったので付けられません' };
+  var TITLE_NOTES = ['付けた称号は、名前の横に出ます（ランキング・家系図・自分の帯）', '立場の称号（ランキングの順位・塔の持ち主・王者など）は、その立場を失うと外れます',
+    '長い称号は、名前の横では全角10文字で切ります'];
+  function s4EffectText(eff) {
+    if (!eff || typeof eff !== 'object') return '';
+    var out = [];
+    if (s4Num(eff.shopDiscount) && eff.shopDiscount > 0) out.push('店で' + Math.round(eff.shopDiscount * 100) + '%引き');
+    if (s4Num(eff.affinityMult) && eff.affinityMult > 1) out.push('好感度の上がり+' + Math.round((eff.affinityMult - 1) * 100) + '%');
+    return out.join('・');
+  }
+  function lifeNumberText(n) { return s4Num(n) ? '第' + n + 'の人生' : ''; }
+  // ホームの「称号」の行の値・表紙の札
+  function titleRowValue(open) {
+    var b = s4Brief(open);
+    if (!b) return null;
+    if (b.equippedTitle) return titleShortOf(b.equippedTitle);
+    return s4Num(b.titleCount) && b.titleCount > 0 ? b.titleCount + '個（つけていない）' : 'まだない';
+  }
+  function titlePill(open) {
+    var b = s4Brief(open);
+    return b && b.equippedTitle ? titleShortOf(b.equippedTitle) : null;
+  }
+  // 称号の一覧（title_list の result）
+  function titlesView(res, open) {
+    if (!res || typeof res !== 'object') return null;
+    var owned = Array.isArray(res.owned) ? res.owned.filter(function (t) { return t && typeof t.id === 'string'; }) : [];
+    var locked = Array.isArray(res.locked) ? res.locked.filter(function (t) { return t && typeof t.id === 'string'; }) : [];
+    var disp = open && open.player ? open.player.display : '';
+    var eq = owned.filter(function (t) { return t.id === res.equipped || t.equipped === true; })[0] || null;
+    var rowOf = function (t) {
+      var eff = s4EffectText(t.effect), subs = [lifeNumberText(t.lifeNumber), eff].filter(Boolean);
+      if (t.kind === 'position') subs.push('失うと外れる');
+      return { id: t.id, kind: t.kind, name: t.name || '—', short: titleShortOf(t), sub: subs.join('・'), effText: eff, equipped: !!eq && eq.id === t.id,
+        blocked: t.blocked || null, blockedText: t.blocked ? (TITLE_BLOCK_TEXT[t.blocked] || '今は付けられません') : null };
+    };
+    var groups = TITLE_KIND_ORDER.map(function (k) {
+      var list = owned.filter(function (t) { return t.kind === k; }).sort(function (a, b) { return (s4Num(b.atMs) ? b.atMs : 0) - (s4Num(a.atMs) ? a.atMs : 0); });
+      return { kind: k, head: TITLE_KIND_NAMES[k] + '（' + list.length + '）', rows: list.map(rowOf) };
+    }).filter(function (g) { return g.rows.length; });
+    var other = owned.filter(function (t) { return TITLE_KIND_ORDER.indexOf(t.kind) < 0; });
+    if (other.length) groups.push({ kind: 'other', head: 'そのほか（' + other.length + '）', rows: other.map(rowOf) });
+    return { equipped: eq ? { id: eq.id, name: eq.name, short: titleShortOf(eq), sample: titleDisplay(titleShortOf(eq), disp) } : null,
+      sample: titleDisplay(eq ? titleShortOf(eq) : '', disp), ownedCount: owned.length, groups: groups,
+      locked: locked.map(function (t) {
+        return { id: t.id, name: t.name || '？？？', cond: t.cond || '', categoryName: TITLE_CATEGORY_NAMES[t.category] || '', rarityName: TITLE_RARITY_NAMES[t.rarity] || '',
+          effText: s4EffectText(t.effect), secret: t.name === '？？？' };
+      }),
+      effectsText: s4EffectText(res.effects), empty: !owned.length,
+      emptyText: 'まだ称号がありません。塔の25階・職業の昇格などで手に入ります', notes: TITLE_NOTES.slice() };
+  }
+  function findTitle(res, id) {
+    var owned = res && Array.isArray(res.owned) ? res.owned : [];
+    return owned.filter(function (t) { return t && t.id === id; })[0] || null;
+  }
+  // 1つの称号の説明と決定ボタン
+  function titleInfoView(res, id, open) {
+    var t = findTitle(res, id);
+    if (!t) return null;
+    var eqId = res.equipped || null, on = eqId === t.id || t.equipped === true, disp = open && open.player ? open.player.display : '';
+    var lines = [TITLE_KIND_NAMES[t.kind] ? TITLE_KIND_NAMES[t.kind] + 'の称号' + (TITLE_CATEGORY_NAMES[t.category] ? '（' + TITLE_CATEGORY_NAMES[t.category] + '）' : '') : null,
+      s4Num(t.atMs) || lifeNumberText(t.lifeNumber) ? (s4Num(t.atMs) ? dateTimeText(t.atMs, 540) + 'に' : '') + (lifeNumberText(t.lifeNumber) ? lifeNumberText(t.lifeNumber) + 'で' : '') + '手に入れた' : null,
+      s4EffectText(t.effect) ? '付けている間：' + s4EffectText(t.effect) : '暮らしの効果はありません',
+      t.kind === 'position' ? 'その立場を失うと外れます' : null,
+      t.name && titleShortOf(t) && titleShortOf(t) !== t.name ? '名前の横では「' + titleShortOf(t) + '」と出ます' : null];
+    var blocked = !on && t.blocked ? (TITLE_BLOCK_TEXT[t.blocked] || '今は付けられません') : null;
+    return { id: t.id, name: t.name, kind: t.kind, sample: titleDisplay(titleShortOf(t), disp), lines: lines.filter(Boolean), equipped: on,
+      buttonLabel: on ? '外す' : 'この称号をつける', canPress: !blocked, blockedText: blocked, params: { titleId: on ? null : t.id } };
+  }
+  function titleEquipParams(id, equipped) { return { titleId: equipped ? null : (id || null) }; }
+  function titleEquipDoneText(r, wasOn) {
+    if (r && r.equipped && r.name) return '称号「' + r.name + '」をつけました';
+    return wasOn ? '称号を外しました' : '称号をつけました';
+  }
+  // title_equip の返事を手元の写しに入れる（title_list の result・重い返事の stage4）
+  function applyTitleEquip(res, brief, r) {
+    var eq = r && typeof r.equipped === 'string' ? r.equipped : null;
+    var nres = res ? JSON.parse(JSON.stringify(res)) : null;
+    if (nres) { nres.equipped = eq; (nres.owned || []).forEach(function (t) { if (t) t.equipped = t.id === eq; }); }
+    var t = nres ? findTitle(nres, eq) : null, nb = brief ? JSON.parse(JSON.stringify(brief)) : null;
+    if (nb) nb.equippedTitle = eq ? { id: eq, name: (r && r.name) || (t && t.name) || '', short: t ? titleShortOf(t) : titleShort((r && r.name) || '') } : null;
+    return { res: nres, brief: nb };
+  }
+  // 画面ごとのエラーの文（画面の表 → 日本語の文 → いつもの文）
+  var S4_ERRORS = {
+    common: { not_available: 'この機能はまだ使えません', bad_args: '選び方が正しくありません', retry: '読み込めませんでした。もう一度押してください' },
+    title: { demon_secret: TITLE_BLOCK_TEXT.demon_secret, not_owned: 'その称号は持っていません', position_lost: TITLE_BLOCK_TEXT.position_lost,
+      unknown_title: 'その称号はありません', no_titles: 'まだ称号がありません', cannot_equip: 'その称号は今は付けられません' },
+    album: { not_owner: '自分のアルバムだけ変えられます', bad_visibility: '公開の選び方が正しくありません', not_found: 'アルバムが見つかりません',
+      blocked: 'この人のアルバムは見られません' },
+    chronicle: {},
+    ranking: { bad_args: 'その部門か範囲はありません' }
+  };
+  function s4ErrorMessage(area, code, message, status) {
+    var t = S4_ERRORS[area] || {};
+    if (code === 'not_available') return S4_ERRORS.common.not_available;
+    if (code && t[code]) return t[code];
+    if (code && S4_ERRORS.common[code]) return S4_ERRORS.common[code];
+    if (hasJa(message) && (!status || status < 500)) return String(message).replace(/。$/, '');
+    return apiErrorMessage2(code, message, status);
+  }
+
+  /* ---- アルバム ---- */
+  var ALBUM_VIS = [{ id: 'public', label: '公開' }, { id: 'friends', label: 'フレンドだけ' }, { id: 'private', label: '非公開' }];
+  var ALBUM_VIS_NAMES = { public: '公開', friends: 'フレンドだけ', private: '非公開' };
+  var ALBUM_BIG = ['born', 'marriage', 'first', 'death', 'next_life'];
+  var ALBUM_NOTES = ['大きな出来事だけを残します（1つの人生で50件まで。誕生・結婚・一番乗り・死は必ず残ります）', '公開の設定は人生ごとです。はじめは非公開です',
+    '一番乗りは、公開の設定にかかわらず年代記に載ります'];
+  // 挿絵のキー（W.vis.eventKeys の出来事の種類にあてる）
+  var ALBUM_EVENT_TYPE = { born: 'birth', child_birth: 'birth', marriage: 'marriage', adoption: 'adoption', divorce: 'divorce', coming_of_age: 'coming_of_age',
+    evolution: 'evolution', rare_race: 'rare_offer', school_rank: 'skill_rank', skill_rank: 'skill_rank', profession_rank: 'prof_rank_up', faction_rank: 'reputation_up',
+    status_up: 'status_up', tower_floor: 'tower_floor', tower_top: 'tower_top', tournament_place: 'tournament', title: 'status_up', first: 'tower_top', death: 'death' };
+  function albumVisEvent(e) {
+    if (!e || typeof e.kind !== 'string') return null;
+    if (e.kind === 'next_life') return { type: 'next_life', mode: /転生/.test(String(e.text || '')) ? 'rebirth' : 'inherit' };
+    return { type: ALBUM_EVENT_TYPE[e.kind] || 'auto_choice' };
+  }
+  // 出来事の「塔暦◯年・◯歳」（塔暦は時刻と今の calendar から。年代記と同じ数え方 ⚠ 返事の year は使わない）
+  function albumWhen(e, calendar) {
+    var y = s4Num(e.atMs) ? chronicleYear(e.atMs, calendar) : null;
+    return [y === null ? (s4Num(e.atMs) ? dateTimeText(e.atMs, 540) : '') : yearText(y), s4Num(e.age) ? Math.floor(e.age) + '歳' : ''].filter(Boolean).join('・');
+  }
+  // 1つの人生（album_get の result か、家系の lives の1つ）
+  function albumLifeView(res, calendar, myDisplay) {
+    if (!res || typeof res !== 'object') return null;
+    var life = res.life && typeof res.life === 'object' ? res.life : null;
+    var visible = res.visible !== false && !!life;
+    var owner = res.ownerDisplay || null;
+    var mine = !!owner && !!myDisplay && owner === myDisplay && res.ownerKind !== 'npc';
+    if (!visible) return { visible: false, mine: mine, owner: owner, items: [], emptyText: 'このアルバムは見られません（非公開か、まだ記録がありません）' };
+    var entries = (Array.isArray(res.entries) ? res.entries : []).filter(function (e) { return e && e.text; }).slice()
+      .sort(function (a, b) { return (s4Num(a.atMs) ? a.atMs : 0) - (s4Num(b.atMs) ? b.atMs : 0) || (a.n || 0) - (b.n || 0); });
+    var vis = ALBUM_VIS_NAMES[life.visibility] ? life.visibility : 'private';
+    return { visible: true, mine: mine, owner: owner, name: life.name || owner || '—', lifeText: lifeNumberText(life.lifeNumber), lifeNumber: life.lifeNumber,
+      charId: life.charId || null, visibility: vis, visName: ALBUM_VIS_NAMES[vis],
+      items: entries.map(function (e) { return { n: e.n, kind: e.kind, label: e.label || '', when: albumWhen(e, calendar), text: String(e.text), big: ALBUM_BIG.indexOf(e.kind) >= 0, vis: albumVisEvent(e) }; }),
+      droppedText: s4Num(life.dropped) && life.dropped > 0 ? 'ほかに' + life.dropped + '件の小さな出来事' : null,
+      emptyText: 'まだ大きな出来事はありません' };
+  }
+  // 家系ごと（album_get { lineageId } の result）
+  function albumLineageView(res, myDisplay) {
+    if (!res || typeof res !== 'object' || !Array.isArray(res.lives)) return null;
+    var lives = res.lives.filter(function (x) { return x && x.life; }).map(function (x, i) {
+      var n = Array.isArray(x.entries) ? x.entries.length : 0;
+      return { idx: i, name: x.life.name || x.ownerDisplay || '—', owner: x.ownerDisplay || (x.ownerKind === 'npc' ? '街の人' : ''), lifeText: lifeNumberText(x.life.lifeNumber),
+        sub: [x.ownerDisplay || null, lifeNumberText(x.life.lifeNumber), n + '件', ALBUM_VIS_NAMES[x.life.visibility] || null].filter(Boolean).join('・'),
+        mine: !!myDisplay && x.ownerDisplay === myDisplay, gen: i + 1 };
+    });
+    return { lineageId: res.lineageId || null, lives: lives, hiddenText: s4Num(res.hidden) && res.hidden > 0 ? '非公開の人生が' + res.hidden + 'つ' : null,
+      emptyText: '見られる人生はまだありません' };
+  }
+  function albumVisParams(charId, visibility, lifeNumber) {
+    if (ALBUM_VIS_NAMES[visibility] === undefined) return null;
+    var p = { visibility: visibility };
+    if (typeof charId === 'string' && charId) p.charId = charId; else if (s4Num(lifeNumber)) p.lifeNumber = lifeNumber;
+    return p;
+  }
+  function albumVisDoneText(r) { return r && ALBUM_VIS_NAMES[r.visibility] ? 'アルバムを「' + ALBUM_VIS_NAMES[r.visibility] + '」にしました' : 'アルバムの公開を変えました'; }
+  function familyRowValue(open) { var b = s4Brief(open); return b ? (b.lineageId ? '家系と人生' : '今の人生') : null; }
+
+  /* ---- 年代記（段階④：時刻の順・beforeMs で前を読む） ---- */
+  var CHRON_FILTERS = [{ id: 'all', label: 'すべて' }, { id: 'first', label: '一番乗り' }, { id: 'ranking', label: 'ランキング' }];
+  var CHRON_KIND_CLS = { first: 'chron-first', ranking: 'chron-rank' };
+  // 段階④の返事か（firsts か hasMore がある）
+  function isChronicle4(res) { return !!res && (Array.isArray(res.firsts) || typeof res.hasMore === 'boolean'); }
+  // 前の分を読む引数：beforeMs（段階④のサーバー。いちばん古い行の時刻＋1。同じ時刻の行を落とさないため、2回目は時刻ちょうど）と
+  //   before（段階③だけのサーバーの通し番号。段階④のサーバーは見ない）。どちらも送る
+  function chroniclePageParams(list, tie) {
+    var ms = null, n = null;
+    (list || []).forEach(function (e) {
+      if (!e) return;
+      if (s4Num(e.atMs) && (ms === null || e.atMs < ms)) ms = e.atMs;
+      if (s4Num(e.n) && (n === null || e.n < n)) n = e.n;
+    });
+    var p = {};
+    if (ms !== null) p.beforeMs = Math.floor(ms) + (tie ? 0 : 1);
+    if (n !== null && n < 1e12) p.before = n; // 段階④の行の通し番号（1兆から）は段階③のサーバーにない
+    return p;
+  }
+  // 前の分を読んだあと：{ list, added, done（もう前がない）, retryTie（同じ時刻の行しか来なかった：時刻ちょうどで読み直す） }
+  function chronicleAfterPage(prev, res, tie) {
+    var add = res && Array.isArray(res.entries) ? res.entries : [], before = (prev || []).length;
+    var list = mergeChronicle(prev, add), added = list.length - before;
+    var more = res && typeof res.hasMore === 'boolean' ? res.hasMore : null;
+    if (added > 0) return { list: list, added: added, done: more === false, retryTie: false };
+    if (more === true && !tie) return { list: list, added: 0, done: false, retryTie: true };
+    return { list: list, added: 0, done: true, retryTie: false };
+  }
+  function chronicle4View(entries, calendar, filter, E) {
+    var f = CHRON_FILTERS.filter(function (x) { return x.id === filter; })[0] ? filter : 'all';
+    var list = (entries || []).filter(function (e) { return e && e.text; });
+    var counts = { all: list.length, first: 0, ranking: 0 };
+    list.forEach(function (e) { if (counts[e.kind] !== undefined && e.kind !== 'all') counts[e.kind]++; });
+    var shown = list.filter(function (e) { return f === 'all' || e.kind === f; });
+    return { filter: f, filters: CHRON_FILTERS.map(function (x) { return { id: x.id, label: x.label + (x.id === 'all' ? '' : '（' + counts[x.id] + '）'), on: x.id === f }; }),
+      items: shown.map(function (e) {
+        var y = s4Num(e.atMs) ? chronicleYear(e.atMs, calendar) : null;
+        return { n: e.n, kind: e.kind || null, cls: CHRON_KIND_CLS[e.kind] || null, when: [y === null ? dateTimeText(e.atMs, 540) : yearText(y), e.continent ? contName(E, e.continent) : null].filter(Boolean).join('・'),
+          text: String(e.text), mine: e.mineHidden === true, mineText: e.mineHidden === true ? 'あなただけが知っている記録' : null };
+      }),
+      emptyText: f === 'all' ? 'まだ年代記に記されたことはありません' : 'この中には、読み込んだ分の中で当てはまる記録がありません' };
+  }
+  var FIRST_KIND_NAMES = { tower: '塔', evolution: '進化', rare: '希少種族', rare_race: '希少種族', skill: '技能', legend: '伝説', profession: '職業', faction: '勢力', demon_king: '魔王', king: '魔王' };
+  // 一番乗りの一覧（chronicle_list の firsts）
+  function firstsView(firsts, calendar) {
+    if (!Array.isArray(firsts)) return null;
+    var rows = firsts.filter(function (f) { return f && f.name; }).map(function (f) {
+      var h = f.holder, who = !h ? 'まだだれも' : (h.kind === 'hidden' ? '？？？' : (h.name || '—'));
+      var y = s4Num(f.gameYear) ? yearText(f.gameYear) : (s4Num(f.recordedMs) ? dateTimeText(f.recordedMs, 540) : '');
+      return { key: f.key, name: f.name, kindName: FIRST_KIND_NAMES[f.kind] || '', holderText: who, taken: !!h, when: h ? y : '', hidden: !!h && h.kind === 'hidden' };
+    });
+    var taken = rows.filter(function (r) { return r.taken; }).length;
+    return { rows: rows, takenText: '記録された一番乗り ' + taken + (rows.length > taken ? ' / ' + rows.length : ''),
+      openListed: rows.length > taken, emptyText: 'まだ一番乗りの記録はありません',
+      notes: ['一番乗りは世界で1人だけ。最初に届いた人の名前が年代記に残ります', '魔王軍の一番乗りは、正体が知られるまで「？？？」です'] };
+  }
+
+  /* ---- ランキング ---- */
+  // 期間（現実2週間。区切りは塔の争いと同じ 2026-12-27 22:00 日本時間から。src/stage4/lineage.js の TUNING と同じ。テストで照らす）
+  var S4_PERIOD = { anchorMs: Date.UTC(2026, 11, 27, 13, 0, 0), lengthMs: 14 * 24 * 3600 * 1000 };
+  function periodIdOf(ms) { return Math.floor((ms - S4_PERIOD.anchorMs) / S4_PERIOD.lengthMs); }
+  function periodEndMs(id) { return S4_PERIOD.anchorMs + (id + 1) * S4_PERIOD.lengthMs; }
+  var RANK_CATEGORIES = [
+    { id: 'merit', name: '功績', personal: true, unit: '期間の中で得た功績' }, { id: 'silver', name: '銀貨', personal: true, unit: '今の所持金' },
+    { id: 'strength', name: '強さ', personal: true, unit: '装備・技・進化まで入れた強さ（帯の戦力と同じ数）' }, { id: 'lineage', name: '家系', personal: false, unit: '家系のキャラが期間の中で得た功績の合計' },
+    { id: 'guild_assets', name: 'ギルド資産', personal: false, unit: 'ギルド資産' }, { id: 'guild_tower', name: '塔の保持', personal: false, unit: '期間の中で塔を持っていた日数' }];
+  var RANK_RACES = ['human', 'elf', 'dwarf', 'beast', 'dragon', 'demon', 'winged'];
+  var RANK_NOTES = ['順位は2週間ごと（日本時間の日曜22時ごろ）に締めて決めます。今の期間の途中の順位はありません', '眠っている人・亡くなった人・値が0の人は並びません',
+    '上位の人には、その期間の立場の称号が付きます（強さの部門の称号はプレイヤーだけ）'];
+  function rankCategory(id) { return RANK_CATEGORIES.filter(function (c) { return c.id === id; })[0] || null; }
+  function rankScopes(category, E) {
+    var c = rankCategory(category), out = [{ id: 'all', label: '全体', group: 'all' }];
+    if (!c || !c.personal) return out;
+    var conts = E && Array.isArray(E.CONTINENTS) ? E.CONTINENTS.map(function (x) { return x.id; }) : VIS_MAP_ORDER;
+    conts.forEach(function (id) { out.push({ id: id, label: contName(E, id), group: 'continent' }); });
+    RANK_RACES.forEach(function (id) { var r = E && typeof E.getRace === 'function' ? E.getRace(id) : null; out.push({ id: id, label: r ? r.name : id, group: 'race' }); });
+    return out;
+  }
+  function rankScopeName(category, scope, E) { var s = rankScopes(category, E).filter(function (x) { return x.id === scope; })[0]; return s ? s.label : '全体'; }
+  function rankingParams(category, scope, periodId) {
+    var c = rankCategory(category) || rankCategory('merit');
+    var sc = c.personal && typeof scope === 'string' && /^[a-z_]{1,32}$/.test(scope) ? scope : 'all';
+    var p = { category: c.id, scope: sc };
+    if (s4Num(periodId) && periodId >= 0) p.periodId = Math.floor(periodId);
+    return p;
+  }
+  function rankValueText(category, v, E) {
+    if (!s4Num(v)) return '—';
+    if (category === 'merit' || category === 'lineage') return num1(v);
+    if (category === 'silver' || category === 'guild_assets') return fmtShort(v);
+    if (category === 'strength') return fmtShort(Math.round(dPower(E, v))); // 帯の戦力と同じ物差し（combatPowerOf と同じ）
+    if (category === 'guild_tower') return num1(v) + '日';
+    return fmtShort(v);
+  }
+  function rankValueFull(category, v, E) {
+    if (!s4Num(v)) return '';
+    if (category === 'silver' || category === 'guild_assets') return '銀貨' + fmtInt(v);
+    if (category === 'strength') return '強さ' + fmtInt(Math.round(dPower(E, v)));
+    return rankValueText(category, v, E);
+  }
+  function periodName(id) { return s4Num(id) && id >= 0 ? '第' + (id + 1) + '期' : ''; }
+  // ranking_get の result → 一覧
+  function rankingView(res, E, nowMs, myDisplay, scopeIn) {
+    if (!res || typeof res !== 'object') return null;
+    var cat = rankCategory(res.category) ? res.category : 'merit', c = rankCategory(cat), scope = typeof res.scope === 'string' ? res.scope : (scopeIn || 'all');
+    var asked = s4Num(res.periodId) ? res.periodId : (s4Num(res.requestedPeriodId) ? res.requestedPeriodId : null);
+    var nowP = s4Num(nowMs) ? periodIdOf(nowMs) : null;
+    var rows = (Array.isArray(res.rows) ? res.rows : []).filter(function (r) { return r && s4Num(r.place); }).map(function (r) {
+      var mine = r.kind === 'player' && !!myDisplay && r.name === myDisplay;
+      return { place: r.place, placeText: r.place + '位', name: r.name || '—', kind: r.kind === 'npc' ? 'npc' : 'player', npcId: r.npcId || null,
+        titleText: r.title || null, value: r.value, valueText: rankValueText(cat, r.value, E), valueFull: rankValueFull(cat, r.value, E), mine: mine, top: r.place <= 3 };
+    });
+    var me = res.me && s4Num(res.me.place) ? res.me : null;
+    var meShown = !!me && rows.some(function (r) { return r.mine; });
+    var closed = s4Num(res.closedMs) ? res.closedMs : (asked !== null && asked >= 0 ? periodEndMs(asked) : null);
+    var title = (periodName(asked) ? periodName(asked) + '・' : '') + (res.categoryName || c.name) + '・' + rankScopeName(cat, scope, E);
+    var nextClose = nowP === null ? null : (nowP < 0 ? periodEndMs(0) : periodEndMs(nowP));
+    var empty = !rows.length;
+    var emptyText = empty ? (asked === null || asked < 0 ? '最初の集計は' + dateTimeText(periodEndMs(0), 540) + 'です' : (periodName(asked) + 'の集計はありません')) : null;
+    return { category: cat, categoryName: res.categoryName || c.name, scope: scope, periodId: asked, title: title, unitText: c.unit,
+      closedText: closed !== null && asked !== null && asked >= 0 ? periodName(asked) + '（' + dateTimeText(closed, 540) + 'に締めた）' : null,
+      nextText: nextClose !== null ? '今の期間は' + dateTimeText(nextClose, 540) + 'に締めます' : null,
+      countText: s4Num(res.count) && res.count > rows.length ? fmtInt(res.count) + '人のうち上位' + rows.length + '人' : (s4Num(res.count) ? fmtInt(res.count) + (c.personal ? '人' : '') : null),
+      rows: rows, meText: me && !meShown ? 'あなたは' + fmtInt(me.place) + '位（' + rankValueText(cat, me.value, E) + '）' : null, mineIn: meShown,
+      prev: asked !== null && asked > 0 ? asked - 1 : null, next: asked !== null && nowP !== null && asked + 1 < nowP ? asked + 1 : null,
+      empty: empty, emptyText: emptyText, notes: RANK_NOTES.slice() };
+  }
+  function rankingRowValue(open) { return hasStage4(open) ? '6つの部門' : null; }
+
+  /* ---- ページ・上の演出・not_available ---- */
+  PAGES.titles = { tab: 'home', title: '称号' };
+  PAGES.titleInfo = { tab: 'home', title: '称号' };
+  PAGES.album = { tab: 'fam', title: 'アルバム' };
+  PAGES.albumLife = { tab: 'fam', title: 'アルバム' };
+  PAGES.albumView = { tab: 'more', title: 'アルバム' };
+  PAGES.firsts = { tab: 'home', title: '一番乗りの一覧' };
+  PAGES.rankings = { tab: 'more', title: 'ランキング' };
+  PAGES.rankingBoard = { tab: 'more', title: 'ランキング' };
+  var S4_PAGE_IDS = ['titles', 'titleInfo', 'album', 'albumLife', 'albumView', 'firsts', 'rankings', 'rankingBoard'];
+  S4_PAGE_IDS.forEach(function (p) { if (S3_PAGE_IDS.indexOf(p) < 0) S3_PAGE_IDS.push(p); }); // not_available のときボタンを消す（段階③と同じしくみ）
+  S3_STAGE_LABELS.titles = S3_STAGE_LABELS.titleInfo = '称号の場面が入る場所';
+  S3_STAGE_LABELS.album = S3_STAGE_LABELS.albumLife = S3_STAGE_LABELS.albumView = 'アルバムの場面が入る場所';
+  S3_STAGE_LABELS.firsts = '年代記の場面が入る場所';
+  S3_STAGE_LABELS.rankings = S3_STAGE_LABELS.rankingBoard = '掲示板の場面が入る場所';
+  var S4_SCENES = { titles: [['bg:title', 'bg:summary'], '称号'], titleInfo: [['bg:title', 'bg:summary'], '称号'], album: [['bg:family_tree', 'bg:summary'], 'アルバム'],
+    albumLife: [['bg:family_tree', 'bg:summary'], 'アルバム'], albumView: [['bg:family_tree', 'bg:summary'], 'アルバム'], firsts: [['bg:chronicle', 'bg:summary'], '一番乗り'],
+    rankings: [['bg:board'], 'ランキング'], rankingBoard: [['bg:board'], 'ランキング'] };
+  var visSceneBase4 = VIS_API.stageScene;
+  VIS_API.stageScene = function (ui, open, ctx) {
+    var cur = uiCurrent(ui), sc = cur ? S4_SCENES[cur.page] : null;
+    if (sc) return { bg: sc[0].slice(), fig: [], shape: null, caption: sc[1] };
+    return visSceneBase4(ui, open, ctx);
+  };
+  // 知らせ（open の report.events の first・title）：良い知らせの印・挿絵・祝いの飾り・文のないときの文
+  ['first', 'title'].forEach(function (t) { if (EVENT_TONES.good.indexOf(t) < 0) EVENT_TONES.good.push(t); });
+  if (!VIS_EVENT_KEYS.first) VIS_EVENT_KEYS.first = ['evc:growth'];
+  if (!VIS_EVENT_KEYS.title) VIS_EVENT_KEYS.title = ['evc:growth'];
+  if (VIS_FLOURISH.indexOf('first') < 0) VIS_FLOURISH.push('first');
+  if (!EVENT_FALLBACK.first) EVENT_FALLBACK.first = '世界で最初に届いた（一番乗り）。';
+  if (!EVENT_FALLBACK.title) EVENT_FALLBACK.title = '称号を得た。';
+  var S4_API = { hasStage4: hasStage4, brief: s4Brief, titleShort: titleShort, titleShortOf: titleShortOf, titleDisplay: titleDisplay, effectText: s4EffectText,
+    titleRowValue: titleRowValue, titlePill: titlePill, titlesView: titlesView, findTitle: findTitle, titleInfoView: titleInfoView, titleEquipParams: titleEquipParams,
+    titleEquipDoneText: titleEquipDoneText, applyTitleEquip: applyTitleEquip, S4_ERRORS: S4_ERRORS, errorMessage: s4ErrorMessage,
+    ALBUM_VIS: ALBUM_VIS, ALBUM_NOTES: ALBUM_NOTES, albumVisEvent: albumVisEvent, albumWhen: albumWhen, albumLifeView: albumLifeView, albumLineageView: albumLineageView,
+    albumVisParams: albumVisParams, albumVisDoneText: albumVisDoneText, familyRowValue: familyRowValue,
+    CHRON_FILTERS: CHRON_FILTERS, isChronicle4: isChronicle4, chroniclePageParams: chroniclePageParams, chronicleAfterPage: chronicleAfterPage, chronicle4View: chronicle4View,
+    firstsView: firstsView, PERIOD: S4_PERIOD, periodIdOf: periodIdOf, periodEndMs: periodEndMs, RANK_CATEGORIES: RANK_CATEGORIES, rankCategory: rankCategory,
+    rankScopes: rankScopes, rankScopeName: rankScopeName, rankingParams: rankingParams, rankValueText: rankValueText, rankingView: rankingView, rankingRowValue: rankingRowValue,
+    PAGE_IDS: S4_PAGE_IDS };
+  /* ===== 12-24 段階④ ここまで ===== */
   return {
-    ART_AGE_YOUNG: ART_AGE_YOUNG, ART_AGE_OLD: ART_AGE_OLD, artAgeStage: artAgeStage, portraitSprite: portraitSprite,
+    vis: VIS_API, // 12-24 見た目の強化
+    s4: S4_API, // 12-24 段階④
+    ART_AGE_YOUNG: ART_AGE_YOUNG,
+    // 12-23 段階③ まとまり③④（S3C）
+    FACTION_NOTES: FACTION_NOTES, WANTED_NOTES: WANTED_NOTES, RAID_NOTES: RAID_NOTES, GUARD_NOTES: GUARD_NOTES, SEIZE_NOTES: SEIZE_NOTES, WAR_NOTES: WAR_NOTES,
+    TOURN_NOTES: TOURN_NOTES, S3C_ERRORS: S3C_ERRORS, S3_PAGE_IDS: S3_PAGE_IDS, eventTone: eventTone, hasStage3C: hasStage3C, hasStage3D: hasStage3D,
+    isStage3Page: isStage3Page, s3cErrorMessage: s3cErrorMessage, factionRowValue: factionRowValue, wantedRowValue: wantedRowValue, canRaidOf: canRaidOf,
+    isKnight: isKnight, isDemonOf: isDemonOf, wantedDots: wantedDots, perkLines: perkLines, myWantedView: myWantedView, factionsView: factionsView,
+    factionJoinConfirmText: factionJoinConfirmText, factionLeaveConfirmText: factionLeaveConfirmText, requestDoneText: requestDoneText,
+    shadyConfirmText: shadyConfirmText, shadyDoneText: shadyDoneText, wantedListView: wantedListView, targetParams: targetParams,
+    huntPreviewView: huntPreviewView, huntConfirmText: huntConfirmText, huntResultCard: huntResultCard, investigateConfirmText: investigateConfirmText,
+    investigateDoneText: investigateDoneText, bountyPayConfirmText: bountyPayConfirmText, raidTargetsView: raidTargetsView, raidPreviewView: raidPreviewView,
+    raidConfirmText: raidConfirmText, raidResultCard: raidResultCard, raidHistoryView: raidHistoryView, guardRowValue: guardRowValue, guardsView: guardsView,
+    guardHireParams: guardHireParams, guardHireConfirmText: guardHireConfirmText, seizeView: seizeView, seizeConfirmText: seizeConfirmText,
+    seizeResultCard: seizeResultCard, warRowValue: warRowValue, warHomeRow: warHomeRow, canLeadGuildKing: canLeadGuildKing, warView: warView,
+    totalWarPreviewView: totalWarPreviewView, totalWarConfirmText: totalWarConfirmText, totalWarResultCard: totalWarResultCard, kingResultCard: kingResultCard,
+    guildKingResultCard: guildKingResultCard, tournRowValue: tournRowValue, tournView: tournView, tournSettingsParams: tournSettingsParams,
+    tournResultsView: tournResultsView,
+    // 12-23 段階③ まとまり②（S3B）
+    CRAFT_TEMPLATES: CRAFT_TEMPLATES, CRAFT_SLOT_OF: CRAFT_SLOT_OF, TOWER_NOTES: TOWER_NOTES, AUCTION_NOTES: AUCTION_NOTES, CRAFT_NOTES: CRAFT_NOTES,
+    MARKET_NOTES: MARKET_NOTES, TRADE_NOTES: TRADE_NOTES, S3B_ERRORS: S3B_ERRORS, hasStage3B: hasStage3B, payoutsText: payoutsText, materialKeyName: materialKeyName,
+    goodsText: goodsText, towerWarRowValue: towerWarRowValue, towerDailyText: towerDailyText, towerWarView: towerWarView, towerDonateDoneText: towerDonateDoneText,
+    towerEventDoneText: towerEventDoneText, auctionRowValue: auctionRowValue, auctionsView: auctionsView, auctionBidParams: auctionBidParams,
+    auctionOpenConfirmText: auctionOpenConfirmText, auctionBidConfirmText: auctionBidConfirmText, crafterOf: crafterOf, isMerchant: isMerchant,
+    craftTemplatesFor: craftTemplatesFor, templateName: templateName, continentElement: continentElement, materialsView: materialsView, craftPlanView: craftPlanView,
+    craftParams: craftParams, craftConfirmText: craftConfirmText, craftDoneText: craftDoneText, marketRowValue: marketRowValue, marketView: marketView,
+    listingSources: listingSources, marketListParams: marketListParams, marketListConfirmText: marketListConfirmText, marketListDoneText: marketListDoneText,
+    marketBuyDoneText: marketBuyDoneText, commissionParams: commissionParams, tradeRowPill: tradeRowPill, tradesView: tradesView, tradeParams: tradeParams,
+    tradeConfirmText: tradeConfirmText,
+    // 12-20 段階③ まとまり①（S3A）
+    STAGE_LEVELS: STAGE_LEVELS, STAGE_NOTES: STAGE_NOTES, PROF_NOTES: PROF_NOTES, TRAVEL_NOTES: TRAVEL_NOTES, GOV_NOTES: GOV_NOTES, TAX_NOTES: TAX_NOTES,
+    GOV_SLOTS: GOV_SLOTS, POLICY_AREAS: POLICY_AREAS, PROPOSAL_FORMS: PROPOSAL_FORMS, S3_ERRORS: S3_ERRORS, s3ErrorMessage: s3ErrorMessage, hasStage3: hasStage3,
+    multText: multText, pctText: pctText, priceText: priceText, stageTone: stageTone, longLeftText: longLeftText, realOfYears: realOfYears, payToText: payToText,
+    profRowValue: profRowValue, profQuestPending: profQuestPending, profNextText: profNextText, professionsView: professionsView,
+    travelRowValue: travelRowValue, travelView: travelView, travelConfirmText: travelConfirmText, travelParams: travelParams, travelDoneText: travelDoneText,
+    eventLine: eventLine, warText: warText, worldMapView: worldMapView, worldStateRowValue: worldStateRowValue, worldGoalView: worldGoalView,
+    donateParams: donateParams, donateDoneText: donateDoneText, chronicleYear: chronicleYear, mergeChronicle: mergeChronicle, chronicleView: chronicleView,
+    govRowValue: govRowValue, govPerms: govPerms, proposalPayloadText: proposalPayloadText, govView: govView, proposeParams: proposeParams, appointParams: appointParams,
+    taxView: taxView, ART_AGE_OLD: ART_AGE_OLD, artAgeStage: artAgeStage, portraitSprite: portraitSprite,
     continentArt: continentArt, familyCards: familyCards, raceCardSprite: raceCardSprite, abilityIconClass: abilityIconClass, pathIconClass: pathIconClass,
     NAME_MAX: NAME_MAX, OPEN_INTERVAL_MS: OPEN_INTERVAL_MS,
     checkName: checkName, checkEmail: checkEmail, checkPassword: checkPassword,
@@ -1724,7 +3868,7 @@
     SKILL_CUTS: SKILL_CUTS, SKILL_NAMES: SKILL_NAMES, skillStage: skillStage, RADAR: RADAR, radarGeometry: radarGeometry,
     abilityGroups: abilityGroups, radarItems: radarItems,
     TABS: TABS, PAGES: PAGES, tabLabel: tabLabel, initialUi: initialUi, uiGoTab: uiGoTab, uiOpen: uiOpen, uiBack: uiBack,
-    uiCurrent: uiCurrent, pageTitle: pageTitle, barInfo: barInfo, combatPowerOf: combatPowerOf, hudInfo: hudInfo, regionView: regionView, seasonText: seasonText, stageLabel: stageLabel,
+    uiCurrent: uiCurrent, pageTitle: pageTitle, barInfo: barInfo, combatPowerOf: combatPowerOf, hudInfo: hudInfo, hudMarks: hudMarks /* 12-24 帯の印（仮） */, fmtShort: fmtShort, regionView: regionView, seasonText: seasonText, stageLabel: stageLabel,
     seasonName: seasonName, yearText: yearText, towerYear: towerYear, worldCalendar: worldCalendar, calendarText: calendarText, worldLine: worldLine, skillOf: skillOf,
     liveActionPoints: liveActionPoints, pendingItems: pendingItems, offlineSummary: offlineSummary, logItems: logItems,
     actionLists: actionLists, actionResultText: actionResultText, towerView: towerView, policyName: policyName,
