@@ -664,9 +664,9 @@
   var SPOUSE_KIND_LABELS = { player: 'プレイヤー', named: '街の人（ネームド）', normal: 'NPC' };
   // 孤児の引き取りと養子の銀貨（src/family.js の ADOPTION と同じ。テストで照らす）。贈り物の値段（src/npcs.js の giftPrice）
   // 12-20 銀貨10倍（SILVER_SCALE = 10）：800→8,000・1,200→12,000、贈り物 20→200 ×(階級+1)²
-  // 12-24 伸びの改善の「銀貨をさらに10倍」（80,000・120,000・贈り物 2,000×(階級+1)²）は、サーバーの反映と同じときに当てる（今のサーバーは SILVER_SCALE=10）
-  var ADOPTION_COST = 8000, ADOPTION_HEIR_EXTRA = 12000;
-  function giftPrice(rank) { return Math.round(200 * (rank + 1) * (rank + 1)); }
+  // 12-24 本人「銀貨は10倍」（SILVER_SCALE = 100）：8,000→80,000・12,000→120,000、贈り物 200→2,000 ×(階級+1)²
+  var ADOPTION_COST = 80000, ADOPTION_HEIR_EXTRA = 120000;
+  function giftPrice(rank) { return Math.round(2000 * (rank + 1) * (rank + 1)); }
   function childId(c, i) { return c.childId || ('c' + (i + 1)); }
   function childrenView(E, ch) {
     if (!ch) return { list: [], max: 0, count: 0 };
@@ -1258,7 +1258,7 @@
   // 希少種族（src/evolution.js の RARE。力の説明は1段階目の強さ）
   var RARE_RACES = {
     time_walker: { name: '刻渡り', theme: '時間', power: '刻戻し', text: '戦いの負けを、一生に1回までなかったことにできる' },
-    giant: { name: '巨人', theme: '重力', power: '重き一撃', text: '戦いの強さ+3、相手は先に動けない' },
+    giant: { name: '巨人', theme: '重力', power: '重き一撃', text: '戦いの強さ+4.5、相手は先に動けない' },
     between: { name: '狭間の民', theme: '空間', power: '狭間渡り', text: '大陸の移動が通行料なし・すぐ着く（1年に1回）。迷宮から必ず逃げられる' },
     starborn: { name: '星の落とし子', theme: '運命', power: '運命の糸', text: '出来事で良い結果が出る確率が10%上がる' },
     vampire: { name: '吸血鬼', theme: '血', power: '血の渇き', text: '戦いに勝つと体調が10戻る。光の大陸（アルディア）では伸びが2割少ない' }
