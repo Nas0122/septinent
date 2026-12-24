@@ -1541,6 +1541,28 @@
       notes: EVOLUTION_NOTES.slice(),
       choice: choice, rareOffer: rareOfferView(ev.rareOffer), summary: f.kind === 'base' ? '種族のまま' : form.name };
   }
+  /* ---------- 12-24 ホームの「次の一手」（サーバーの next_steps の返事）。選ぶ計算はサーバー（src/advice.js）、ここは見せ方だけ ---------- */
+  // 行の左の絵（rowc の決まりの名前）。ないページは絵なし
+  var STEP_ICONS = { train: 'act.train', request: 'act.request', hunt: 'battle.hunt', boss: 'battle.boss', profs: 'act.profs', policy: 'act.policy', gear: 'battle.gear',
+    shop: 'battle.gear', schools: 'battle.schools', starter: 'act.starter', board: 'fam.board' };
+  var STEP_HIDE_MS = 8 * 3600 * 1000; // ✕で隠す時間（ゲーム1年＝現実8時間。画面を開いているあいだだけ覚える）
+  // res = next_steps の result、hidden = { id: 隠した時刻 }。知らないページのものは出さない（古い画面と新しいサーバーの組み合わせでも止まらない）
+  function nextStepsView(res, hidden, nowMs) {
+    if (!res || !Array.isArray(res.items)) return null;
+    var h = hidden || {};
+    return res.items.filter(function (x) {
+      return x && typeof x.title === 'string' && x.title && Object.prototype.hasOwnProperty.call(PAGES, x.page) && !(typeof h[x.id] === 'number' && nowMs - h[x.id] < STEP_HIDE_MS);
+    }).slice(0, 3).map(function (x) {
+      return { id: String(x.id || x.page), page: x.page, title: x.title, reason: typeof x.reason === 'string' ? x.reason : '', first: x.first === true, icon: STEP_ICONS[x.page] || null };
+    });
+  }
+  // 隠した印のうち、期限の切れたものを捨てて足す
+  function hideStep(hidden, id, nowMs) {
+    var o = {}, h = hidden || {};
+    Object.keys(h).forEach(function (k) { if (typeof h[k] === 'number' && nowMs - h[k] < STEP_HIDE_MS) o[k] = h[k]; });
+    o[id] = nowMs;
+    return o;
+  }
   // ホームの「自分」の小さな印（届いた弟子入りの申し込みの数・進化で答えること）
   function selfPills(open) {
     var n = open && typeof open.masterRequests === 'number' && open.masterRequests > 0 ? Math.floor(open.masterRequests) : 0;
@@ -4461,6 +4483,7 @@
     TABS: TABS, PAGES: PAGES, tabLabel: tabLabel, initialUi: initialUi, uiGoTab: uiGoTab, uiOpen: uiOpen, uiBack: uiBack,
     uiCurrent: uiCurrent, pageTitle: pageTitle, barInfo: barInfo, combatPowerOf: combatPowerOf, hudInfo: hudInfo, hudMarks: hudMarks /* 12-24 帯の印（仮） */, fmtShort: fmtShort, regionView: regionView, seasonText: seasonText, stageLabel: stageLabel,
     seasonName: seasonName, yearText: yearText, towerYear: towerYear, worldCalendar: worldCalendar, calendarText: calendarText, worldLine: worldLine, skillOf: skillOf,
+    nextStepsView: nextStepsView, hideStep: hideStep, STEP_HIDE_MS: STEP_HIDE_MS, // 12-24 次の一手
     liveActionPoints: liveActionPoints, batchOptions: batchOptions, worldShareText: worldShareText, pendingItems: pendingItems, offlineSummary: offlineSummary, logItems: logItems,
     actionLists: actionLists, actionResultText: actionResultText, towerView: towerView, policyName: policyName,
     policyToggle: policyToggle, buildPolicy: buildPolicy, policyText: policyText,

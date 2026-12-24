@@ -1439,3 +1439,9 @@ button.li:disabled > .row-ic { opacity: .7; }
 /* 行の左の絵（row:<名前>）は丸く切らない（絵が角まで描いてある） */
 .row-ic.vis-art.vis-ok[data-art^="row:"] { border-radius: 0; }
 /* ===== 12-24 画面の改善の絵 ここまで ===== */
+
+/* 12-24 ホームの「次の一手」：3つまで。行を押すとその画面へ、右の✕でしばらく隠す */
+.steps .step { display: flex; align-items: stretch; border-bottom: 1px solid var(--line); }
+.steps .step:last-child { border-bottom: none; }
+.steps .step > .li { flex: 1 1 auto; min-width: 0; border-bottom: none; }
+.step-x { flex: none; width: 44px; min-height: 44px; background: none; border: none; color: var(--muted); font-size: 14px; }

@@ -1633,6 +1633,52 @@
     visAfterScroll(sc); // 12-24 見た目の強化
   }
 
+  /* ---------- 12-24 ホームの「次の一手」（サーバーの next_steps。選ぶ計算は src/advice.js） ----------
+   * ホームの一番上のページを開いているあいだだけ、今の中身（state.open）ごとに1回読む。ほかの操作は止めない（acting にしない）。
+   * 古いサーバー（next_steps がない）・計算できないときは、何も出さない */
+  var steps = { open: null, res: null, charId: null, loading: false, off: false, hidden: {} };
+  function stepsLoad() {
+    var o = state.open;
+    if (steps.off || steps.loading || steps.open === o || !o || !o.character || !o.character.alive) return;
+    if (steps.charId !== o.character.charId) { steps.charId = o.character.charId; steps.res = null; steps.hidden = {}; }
+    steps.loading = true;
+    enqueue(async function () {
+      try {
+        var r = await api('next_steps');
+        applyResponse(r);
+        steps.res = r.result || null;
+      } catch (e) {
+        steps.res = null;
+        if (e instanceof ApiErr && (e.code === 'unknown_action' || e.code === 'not_available')) steps.off = true;
+      } finally {
+        steps.loading = false;
+        steps.open = state.open; // 失敗しても、次に中身が変わるまでは読み直さない
+        if (W.decideView(state) === 'home') render();
+      }
+    });
+  }
+  function renderNextSteps(box) {
+    stepsLoad();
+    if (steps.off) return;
+    var list = W.nextStepsView(steps.res, steps.hidden, Date.now());
+    if (!list && !steps.loading) return;
+    if (list && !list.length) return;
+    sec(box, '次の一手');
+    var g = grp(box, 'steps'), rc = rowcCtx();
+    if (!list) { row(g, { label: '今のキャラに合うものを調べています…' }); return; }
+    list.forEach(function (x) {
+      var w = el('div', 'step');
+      row(w, { ic: x.icon ? rowcIc(x.icon, rc) : null, label: x.title, sub: x.reason, tall: true, pill: x.first ? '先に' : null,
+        onClick: function () { go(x.page); } });
+      var b = el('button', 'step-x', '✕');
+      b.type = 'button';
+      b.setAttribute('aria-label', '「' + x.title + '」をしばらく隠す');
+      b.addEventListener('click', function () { steps.hidden = W.hideStep(steps.hidden, x.id, Date.now()); render(); });
+      w.appendChild(b);
+      g.appendChild(w);
+    });
+  }
+
   /* ---------- ホーム ---------- */
   function renderHomeRoot(box) {
     var o = state.open, ch = o.character;
@@ -1648,6 +1694,7 @@
       stats.appendChild(s);
     });
     box.appendChild(stats);
+    renderNextSteps(box); // 12-24 次の一手
     // 家族の列（横にすべらせる）
     sec(box, '家族');
     var fam = el('div', 'fam-row'), cards = W.familyCards(E, ch);
