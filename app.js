@@ -298,6 +298,7 @@
   function render() {
     var view = W.decideView(state);
     showOnly(view);
+    if (window.SeptinentFeel) window.SeptinentFeel.view(view); // 12-24 アプリらしく（案3）：始まりの画面
     ebChapTrack(); // 12-24 案B：人生の区切り
     fxEdgeRender(view === 'home' ? state.open : null); // 12-24 案D：状態のふち
     if (view !== 'home' && rw && rw.cur) rwClose(); // 12-24 結果の帯（本人「2」）：ホームを離れたら帯は消す
@@ -1406,6 +1407,11 @@
     renderTabs();
     renderScroll();
     visAfterApp(); // 12-24 見た目の強化
+    if (window.SeptinentFeel) { // 12-24 アプリらしく（案3）：絵の札・一枚の舞台のホーム・幕（feel.js）
+      var fch = state.open.character, fsp = W.portraitSprite(E, fch), fev = V && V.evoArt ? V.evoArt(state.open, E) : null;
+      window.SeptinentFeel.after({ ui: state.ui, cont: W.continentArt(fch.continent), sprite: fsp ? { bg: artVar(fsp.src), col: fsp.col, row: fsp.row, big: 'art/figs/' + fch.race + '_' + (fsp.row ? 'f' : 'm') + '_' + ['young', 'adult', 'old'][fsp.col] + '.webp' } : null, keys: fev && fev.now ? fev.now : [], art: visArt,
+        domains: W.hasDomains(state.open) ? { alert: (state.open.domains.wars || []).length > 0, go: function () { go('domains'); } } : null }); // 領地はホームに行がないので、行き先を直接わたす
+    }
     ebChapShow(); // 12-24 案B：章の札
     if (state.ceremonyPending) {
       state.ceremonyPending = false;
@@ -2296,6 +2302,8 @@
       value: rwOn() ? '出す' : '出さない', onClick: function () {
       rwSetOn(!rwOn()); renderScroll(); toast(rwOn() ? '行動のあと、上の細い帯に結果を出します' : '結果の帯を出さず、今までのお知らせにします');
     } });
+    if (window.SeptinentFeel) row(g, { ic: rowcIc('more.resultWindow', rc), label: '音を鳴らす', sub: '押したとき・画面が変わるとき。iPhoneが消音のときは鳴りません', // 12-24 アプリらしく（案3）
+      value: window.SeptinentFeel.soundOn() ? '鳴らす' : '鳴らさない', onClick: function () { window.SeptinentFeel.setSound(!window.SeptinentFeel.soundOn()); render(); } });
     row(g, { label: 'ログアウト', danger: true, chevron: false, onClick: logout });
   }
   // ブロックした人の一覧と解除（工程10：block_list と unblock の display）

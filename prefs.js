@@ -5,7 +5,7 @@
  */
 (function (root) {
   'use strict';
-  var KEYS = ['septinent.resultWindow'];
+  var KEYS = ['septinent.resultWindow', 'septinent.sound'];
   var mem = {};
   function store() { try { return root.localStorage || null; } catch (e) { return null; } }
   function ok(k) { return KEYS.indexOf(k) >= 0; }

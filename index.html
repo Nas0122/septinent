@@ -16,6 +16,7 @@
   <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
   <link rel="stylesheet" href="art.css">
   <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="feel.css">
   <script src="config.js" defer></script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.0/dist/umd/supabase.js"
           integrity="sha384-52qrr4g2otI6DO3GY9aVkrMvpcIQmZsUFXzMF3SqV/x7cWDxfdXmNBaNj1lio1MV"
@@ -24,6 +25,7 @@
   <script src="lib/engine.js" defer></script>
   <script src="logic.js" defer></script>
   <script src="prefs.js" defer></script>
+  <script src="feel.js" defer></script>
   <script src="app.js" defer></script>
 </head>
 <body>
@@ -203,6 +205,13 @@
   <!-- 12-24 結果の帯（本人「2」）：修行・依頼・戦いなどのあと、上の帯のすぐ下に細い帯で数字だけ。押せない・自分で消える。中身は app.js が入れる -->
   <div id="result" class="rw" role="status" aria-live="polite" hidden></div>
   <!-- 12-24 画面の質感（案D：紙の目と端の暗さ）と状態のふち（体調が悪い・手配中・戦争中）。押せない飾り -->
+  <!-- 12-24 アプリらしく（案3）：始まりの画面。読み込みが終わると押せる（feel.js） -->
+  <button type="button" id="feel-title" class="feel-title" disabled>
+    <span class="feel-tbg" aria-hidden="true"></span>
+    <b class="feel-logo">セプティネント</b>
+    <span class="feel-sub">七つの大陸で、人生を受け継ぐ</span>
+    <span id="feel-start" class="feel-start" role="status">世界を開いています</span>
+  </button>
   <div id="fx-edge" class="fx-edge" aria-hidden="true" hidden></div>
   <div id="fx-veil" class="fx-veil" aria-hidden="true"></div>
 </div>
