@@ -1452,25 +1452,32 @@ button.li:disabled > .row-ic { opacity: .7; }
 .dom-road { stroke: #d8c49c; stroke-width: .45; stroke-dasharray: 1.6 1.4; opacity: .55; }
 .dom-road.cap { stroke-dasharray: none; opacity: .7; }
 .dom-road.mine { stroke: #ffd98a; stroke-width: .9; stroke-dasharray: none; opacity: 1; }
-.dom-cap { fill: rgba(60,38,26,.92); stroke: #e6cf9f; stroke-width: .8; }
-.dom-castle { fill: #f3dfb4; }
 .dom-node { cursor: pointer; outline: none; }
 .dom-hit { fill: transparent; }
-.dom-dot { fill: #6b5d50; stroke: #efe4d3; stroke-width: .5; }
-.dom-node.vacant .dom-dot { fill: rgba(30,24,20,.75); stroke-dasharray: 1.3 .9; }
-.dom-node.mine .dom-dot { fill: #b5822a; stroke: #ffe4a8; stroke-width: .9; }
-.dom-node.b-solo .dom-dot, .dom-node.b-guild .dom-dot { fill: #3d6076; }
-.dom-node.b-bandit .dom-dot { fill: #5c6b2c; }
-.dom-node.b-demon .dom-dot { fill: #7c2338; }
-.dom-node.sel .dom-dot, .dom-node:focus-visible .dom-dot { stroke: #fff; stroke-width: 1.3; }
-.dom-warring { fill: none; stroke: #ff6b6b; stroke-width: .9; stroke-dasharray: 2 1.2; }
-.dom-mark { font-family: var(--serif); font-weight: 800; font-size: 4.7px; fill: #fff6e6; pointer-events: none; }
+.dom-base { fill: rgba(107,93,80,.85); stroke: #efe4d3; stroke-width: .45; }
+.dom-node.cap .dom-base { fill: rgba(60,38,26,.6); stroke: #e6cf9f; stroke-width: .7; }
+.dom-node.vacant .dom-base { fill: rgba(30,24,20,.7); stroke-dasharray: 1.3 .9; }
+.dom-node.mine .dom-base { fill: #b5822a; stroke: #ffe4a8; stroke-width: .8; }
+.dom-node.b-guild .dom-base { fill: #2f5f8a; }
+.dom-node.b-solo .dom-base { fill: #55705c; }
+.dom-node.b-bandit .dom-base { fill: #2b2724; }
+.dom-node.b-demon .dom-base { fill: #7c2338; }
+.dom-node.vacant .dom-pic { opacity: .72; }
+.dom-node.sel .dom-base, .dom-node:focus-visible .dom-base { stroke: #fff; stroke-width: 1.3; stroke-dasharray: none; }
+.dom-pic, .dom-flag, .dom-warmark { pointer-events: none; }
+.dom-warmark { animation: dom-war 1.6s ease-in-out infinite; }
+@keyframes dom-war { 50% { opacity: .45; } }
+@media (prefers-reduced-motion: reduce) { .dom-warmark { animation: none; } }
 .dom-name { font-family: var(--serif); font-weight: 700; font-size: 3.35px; fill: #fff6e6; stroke: rgba(20,14,10,.9); stroke-width: .9px; paint-order: stroke; pointer-events: none; }
 .dom-name.cap { font-size: 4px; fill: #ffe4a8; }
-.dom-legend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 6px 14px 0; font-size: 12px; color: var(--muted); }
-.dom-lg { display: inline-flex; align-items: center; gap: 5px; }
-.dom-lgd { width: 11px; height: 11px; border-radius: 50%; border: 1px solid #efe4d3; background: #6b5d50; }
-.dom-lgd.mine { background: #b5822a; } .dom-lgd.b-solo { background: #3d6076; } .dom-lgd.vacant { background: transparent; border-style: dashed; }
+.dom-ic { display: inline-block; width: 26px; height: 26px; flex: none; background: center / contain no-repeat; }
+.dom-ic.big { width: 58px; height: 58px; margin: -4px 2px -2px -4px; }
+.dom-ic.huge { width: 148px; height: 148px; }
+.dom-hpic { position: relative; width: 148px; margin: -8px auto 2px; }
+.dom-ic.hflag { position: absolute; right: -14px; bottom: 8px; width: 60px; height: 60px; }
+.dom-legend { display: flex; flex-wrap: wrap; gap: 2px 12px; margin: 6px 14px 0; font-size: 12px; color: var(--muted); }
+.dom-lg { display: inline-flex; align-items: center; gap: 4px; }
+.dom-lgd { width: 18px; height: 10px; margin: 0 4px; border-radius: 50%; border: 1px solid #efe4d3; background: #6b5d50; }
 .dom-conts { flex-wrap: wrap; }
 .dom-war.bad { border-left: 3px solid var(--accent2); }
 .dom-card { margin-top: 8px; }

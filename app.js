@@ -4721,7 +4721,16 @@
   function goBack() { state.ui = W.uiBack(state.ui); render(); }
   function domLoadMap(c) { return s3cLoad('domain_map', c ? { continent: c } : {}, 'dmap', 'domain'); }
   function domDo(action, params, okText) { return s3cDo(action, params, 'domain', okText, function (r) { if (r.detail) s3c().dom = r.detail; s3c().dmapStale = true; }); }
-  function domSvgCastle(x, y) { return svg('path', { d: 'M' + (x - 6) + ' ' + (y + 5) + 'v-9h2v2h2v-2h1.2v-3.5h1.6v3.5h1.2v2h2v-2h2v9z', class: 'dom-castle' }); }
+  /* 首都と領地の絵。svg の地図の中は domPic（足元の高さと幅で置く）、ふつうの所は domIc */
+  function domPic(src, cx, bottom, w, cls) {
+    return svg('image', { href: src || '', x: cx - w / 2, y: bottom - w, width: w, height: w, class: cls || 'dom-pic', 'aria-hidden': 'true' });
+  }
+  function domIc(key, cls) {
+    var i = el('i', 'dom-ic' + (cls ? ' ' + cls : '')), src = W.domArt(key);
+    i.setAttribute('aria-hidden', 'true');
+    if (src) i.style.backgroundImage = 'url("' + src + '")';
+    return i;
+  }
   function renderDomains(box) {
     var c = s3c(), v = W.domainMapView(c.dmap, Date.now());
     if (!v) { s3cMissing(box, 'dmap', 'domain_map', '領地の地図を読む', 'domain'); return; }
@@ -4733,16 +4742,19 @@
     var wrap = el('div', 'dom-map');
     var art = W.continentArt(v.continent);
     if (art) wrap.style.backgroundImage = 'linear-gradient(rgba(24,18,14,.62), rgba(24,18,14,.72)), ' + artVar('art/bg_' + art + '.jpg');
-    var s = svg('svg', { viewBox: '0 0 100 104', class: 'dom-svg', role: 'group', 'aria-label': W.CONTINENT_NAMES[v.continent] + 'の首都と領地の地図' });
+    var s = svg('svg', { viewBox: '0 -3 100 107', class: 'dom-svg', role: 'group', 'aria-label': W.CONTINENT_NAMES[v.continent] + 'の首都と領地の地図' });
     v.lines.forEach(function (l) { s.appendChild(svg('line', { x1: l.x1, y1: l.y1, x2: l.x2, y2: l.y2, class: 'dom-road' + (l.cap ? ' cap' : '') + (l.mine ? ' mine' : '') })); });
-    s.appendChild(svg('circle', { cx: v.capital.x, cy: v.capital.y, r: 8.2, class: 'dom-cap' }));
-    s.appendChild(domSvgCastle(v.capital.x, v.capital.y));
-    var ct = svg('text', { x: v.capital.x, y: v.capital.y + 12.4, 'text-anchor': 'middle', class: 'dom-name cap' }); ct.textContent = v.capital.name; s.appendChild(ct);
+    var CW = v.capital.w, cg = svg('g', { class: 'dom-node cap', tabindex: 0, role: 'button', 'aria-label': v.capital.name + '（首都）・' + v.capital.guildName + 'の本拠' });
+    cg.appendChild(svg('circle', { cx: v.capital.x, cy: v.capital.y, r: 10, class: 'dom-hit' }));
+    cg.appendChild(svg('ellipse', { cx: v.capital.x, cy: v.capital.y + 10 - CW * 0.24, rx: CW * 0.52, ry: CW * 0.27, class: 'dom-base' }));
+    cg.appendChild(domPic(v.capArt, v.capital.x, v.capital.y + 10, CW));
+    var ct = svg('text', { x: v.capital.lx, y: v.capital.ly, 'text-anchor': 'middle', class: 'dom-name cap' }); ct.textContent = v.capital.name;
     var card = el('div', 'vis-map-card dom-card'), nodes = {};
     var show = function (id) {
-      c.domSel = id; Object.keys(nodes).forEach(function (k) { nodes[k].classList.toggle('sel', k === id); });
+      c.domSel = id; Object.keys(nodes).forEach(function (k) { nodes[k].classList.toggle('sel', k === (id || 'cap')); });
       clear(card);
       var k = id && v.card(id), hd = el('div', 'vis-map-card-h');
+      hd.appendChild(domIc(k ? k.art : 'cap_' + v.continent, 'big'));
       hd.appendChild(el('span', 'vis-map-card-name', k ? k.title : v.capital.name));
       (k ? k.pills : ['首都']).forEach(function (t) { hd.appendChild(el('span', 'pill', t)); });
       card.appendChild(hd);
@@ -4751,21 +4763,30 @@
       a.appendChild(k ? miniBtn('くわしく見る', function () { go('domain', id); }, true) : miniBtn('ギルドを見る', function () { go('guilds'); }));
       card.appendChild(a);
     };
+    var put = function (g, y, id, open) {
+      g.addEventListener('click', function () { show(open); });
+      g.addEventListener('keydown', function (ev) { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); show(open); } });
+      nodes[id] = g; drawn.push([y, g]);
+    }, drawn = [], names = svg('g', { 'aria-hidden': 'true' }); // 名前は建物に隠れないよう、一番上に重ねる
+    put(cg, v.capital.y, 'cap', null);
     v.nodes.forEach(function (n) {
-      var g = svg('g', { class: 'dom-node ' + n.cls + (n.war ? ' war' : ''), tabindex: 0, role: 'button', 'aria-label': n.label });
+      var g = svg('g', { class: 'dom-node ' + n.cls + (n.war ? ' war' : ''), tabindex: 0, role: 'button', 'aria-label': n.label }), foot = n.foot;
       g.appendChild(svg('circle', { cx: n.x, cy: n.y, r: 9, class: 'dom-hit' }));
-      if (n.war) g.appendChild(svg('circle', { cx: n.x, cy: n.y, r: n.r + 2.2, class: 'dom-warring' }));
-      g.appendChild(svg('circle', { cx: n.x, cy: n.y, r: n.r, class: 'dom-dot' }));
-      var m = svg('text', { x: n.x, y: n.y + 1.7, 'text-anchor': 'middle', class: 'dom-mark' }); m.textContent = n.mark; g.appendChild(m);
-      var t = svg('text', { x: Math.max(11, Math.min(89, n.x)), y: n.y + n.r + 4.2, 'text-anchor': 'middle', class: 'dom-name' }); t.textContent = n.name; g.appendChild(t);
-      g.addEventListener('click', function () { show(n.id); });
-      g.addEventListener('keydown', function (ev) { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); show(n.id); } });
-      nodes[n.id] = g; s.appendChild(g);
+      g.appendChild(svg('ellipse', { cx: n.x, cy: foot - n.w * 0.24, rx: n.w * 0.54, ry: n.w * 0.29, class: 'dom-base' })); // 持ち主の色の台
+      if (n.art) g.appendChild(domPic(n.art, n.x, foot, n.w));
+      if (n.flag) g.appendChild(domPic(n.flag, Math.min(95, n.x + n.w * 0.44), foot - n.w * 0.1, 10, 'dom-flag'));
+      if (n.war) g.appendChild(domPic(W.domArt('mark_war'), n.x, foot - n.w * 0.66, 11, 'dom-warmark'));
+      var t = svg('text', { x: n.lx, y: n.ly, 'text-anchor': 'middle', class: 'dom-name' }); t.textContent = n.name; names.appendChild(t);
+      put(g, n.y, n.id, n.id);
     });
+    drawn.sort(function (a, b) { return a[0] - b[0]; }).forEach(function (x) { s.appendChild(x[1]); }); // 奥（上）から順に置く
+    names.appendChild(ct); s.appendChild(names);
     wrap.appendChild(s); box.appendChild(wrap);
     var lg = el('div', 'dom-legend');
-    [['mine', 'あなた'], ['b-solo', 'ほかの領主'], ['npc', 'NPC'], ['vacant', '空き']].forEach(function (x) { var i = el('span', 'dom-lg'); i.appendChild(el('span', 'dom-lgd ' + x[0])); i.appendChild(document.createTextNode(x[1])); lg.appendChild(i); });
-    box.appendChild(lg); box.appendChild(card);
+    v.kinds.forEach(function (x) { var i = el('span', 'dom-lg'); i.appendChild(domIc(x.key)); i.appendChild(document.createTextNode(x.name)); lg.appendChild(i); });
+    var lg2 = el('div', 'dom-legend');
+    v.sides.forEach(function (x) { var i = el('span', 'dom-lg'); i.appendChild(x.art ? domIc(x.art) : el('span', 'dom-lgd ' + x.cls)); i.appendChild(document.createTextNode(x.name)); lg2.appendChild(i); });
+    box.appendChild(card); box.appendChild(lg); box.appendChild(lg2); // 選んだ所の札は地図のすぐ下
     show(c.domSel && v.card(c.domSel) ? c.domSel : null);
     sec(box, 'あなたの領地 ' + v.countText);
     if (v.overText) note(box, v.overText); // 数の上限はない
@@ -4786,7 +4807,8 @@
     var c = s3c(), v = c.dom && c.dom.id === id ? W.domainDetailView(c.dom, Date.now()) : null;
     if (!v) { s3cMissing(box, 'dom', 'domain_detail', '領地を読む', 'domain', { id: id }); return; }
     if (c.domErr) note(box, c.domErr).classList.add('warn');
-    var head = el('div', 'tower-head dom-head');
+    var head = el('div', 'tower-head dom-head'), hp = el('div', 'dom-hpic');
+    hp.appendChild(domIc(v.art, 'huge')); if (v.side && v.side[1]) hp.appendChild(domIc(v.side[1], 'hflag')); head.appendChild(hp);
     head.appendChild(el('p', 'mut', W.CONTINENT_NAMES[v.continent] + '・' + v.sizeText)); head.appendChild(el('p', 'rank-title', v.name)); head.appendChild(el('p', null, '領主 ' + v.ownerText));
     box.appendChild(head);
     var info = infoBox(box, '情勢 ' + v.stage + '（' + v.mood + '）', [v.lord && v.lord.driftText, v.traitText, v.fortText, v.neighborText, v.protectText]);

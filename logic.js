@@ -4464,7 +4464,36 @@
   PAGES.domains = { tab: 'battle', title: '首都と領地' };
   PAGES.domain = { tab: 'battle', title: '領地' };
   PAGES.domainWar = { tab: 'battle', title: '宣戦' };
-  var DOM_TRAIT_MARK = { farm: '穀', mine: '鉱', port: '港', fort: '砦', town: '市', study: '学', shrine: '聖' };
+  /* 12-24 首都と領地の絵：art/dom/<名前>.webp（背景なしの正方形、足元が下。proposals/domain-icons/build_domains.py が作る） */
+  var DOM_KINDS = ['farm', 'mine', 'port', 'fort', 'town', 'study', 'shrine'];
+  function domArt(key) { return DOM_KINDS.indexOf(key) >= 0 || /^(cap|flag|mark)_[a-z]+$/.test(key || '') ? 'art/dom/' + key + '.webp' : null; }
+  var DOM_SIDES = [['mine', 'flag_mine', 'あなた'], ['b-guild', 'flag_guild', 'ギルドの領主'], ['b-solo', 'flag_solo', '単独の領主'], ['b-bandit', 'flag_bandit', '盗賊の領主'], ['b-demon', 'flag_demon', '魔王軍の領主'], ['npc', null, 'NPCの領主'], ['vacant', 'flag_vacant', '空き']];
+  /* 地図の並べ方：場所は動かさず、近すぎる絵を少し小さくし、名前を重ならない所へ少しずらす（単位は地図の 0〜100） */
+  var DOM_CAP_W = 25;
+  function domLayout(cap, nodes) {
+    var all = nodes.concat([cap]);
+    nodes.forEach(function (a) { // 台の円どうしがぶつかる分だけ縮める（元の75%まで）
+      a.w0 = a.w; var k = 1;
+      all.forEach(function (b) { if (b === a) return; var bw = b.w0 || b.w, d = Math.sqrt(Math.pow(a.x - b.x, 2) + Math.pow((a.y - b.y) * 1.85, 2)); k = Math.min(k, d / (0.55 * (a.w0 + bw))); });
+      a.w = Math.round(a.w0 * Math.max(0.75, k) * 10) / 10;
+    });
+    all.forEach(function (a) { a.foot = a === cap ? a.y + 10 : a.y + a.w * 0.42; a.fs = a === cap ? 4 : 3.35; a.tw = a.name.length * a.fs + 0.8; });
+    function box(a, x, y) { return [x - a.tw / 2, y - a.fs * 0.95, x + a.tw / 2, y + a.fs * 0.25]; }
+    function hit(p, q) { return Math.max(0, Math.min(p[2], q[2]) - Math.max(p[0], q[0])) * Math.max(0, Math.min(p[3], q[3]) - Math.max(p[1], q[1])); }
+    var pics = all.map(function (a) { return [a.x - a.w * 0.4, a.foot - a.w * 0.85, a.x + a.w * 0.4, a.foot - a.w * 0.06]; });
+    all.forEach(function (a) { a.lx = Math.max(a.tw / 2 + 1, Math.min(99 - a.tw / 2, a.x)); a.ly = a.foot + a.fs * 0.95; });
+    for (var pass = 0; pass < 3; pass++) all.forEach(function (a) {
+      var best = null;
+      [0, 1.6, 3.2, -1.6].forEach(function (dy) { [0, -2, 2, -4, 4, -6, 6, -8, 8].forEach(function (dx) {
+        var x = Math.max(a.tw / 2 + 1, Math.min(99 - a.tw / 2, a.x + dx)), y = a.foot + a.fs * 0.95 + dy, b = box(a, x, y), s = Math.abs(dx) * 0.25 + Math.abs(dy) * 0.6;
+        all.forEach(function (o, i) { if (o === a) return; s += hit(b, box(o, o.lx, o.ly)) * 6 + hit(b, pics[i]) * 0.8; });
+        if (!best || s < best[0] - 1e-9) best = [s, x, y];
+      }); });
+      a.lx = Math.round(best[1] * 10) / 10; a.ly = Math.round(best[2] * 10) / 10;
+    });
+    all.forEach(function (a) { a.box = box(a, a.lx, a.ly); });
+  }
+  function domSide(cls) { for (var i = 0; i < DOM_SIDES.length; i++) if (DOM_SIDES[i][0] === cls) return DOM_SIDES[i]; return null; }
   var DOM_SIZE = ['', '小', '中', '大'], DOM_TAX = { low: '軽い', normal: 'ふつう', high: '重い' };
   function domStage(v) { // world-state.js の区切り（10・25・40・60・75・90）と同じ
     var n = [[90, '天恵'], [75, '豊穣'], [60, '繁栄'], [40, '平穏'], [25, '不穏'], [10, '混乱']];
@@ -4497,17 +4526,21 @@
       if (d.cap) lines.push({ x1: r.capital.x, y1: r.capital.y, x2: d.x, y2: d.y, cap: true });
       (d.links || []).forEach(function (x) { var k = d.id < x ? d.id + '|' + x : x + '|' + d.id; if (!done[k] && by[x]) { done[k] = 1; lines.push({ x1: d.x, y1: d.y, x2: by[x].x, y2: by[x].y, mine: !!(d.owner && d.owner.mine && by[x].owner && by[x].owner.mine) }); } });
     });
-    return { continent: r.continent, here: r.continent === r.here, capital: r.capital, lines: lines,
-      nodes: r.domains.map(function (d) { return { id: d.id, x: d.x, y: d.y, r: [0, 4.2, 5.2, 6.4][d.size] || 4.2, mark: DOM_TRAIT_MARK[d.trait] || '領', name: d.name, cls: domCls(d.owner), war: !!d.war, shield: !!d.protected,
-        label: d.name + '（' + DOM_SIZE[d.size] + '・' + d.traitName + '）・' + domOwnerText(d.owner) }; }),
-      card: function (id) { var d = by[id]; return d ? { id: d.id, title: d.name, pills: ['大きさ ' + DOM_SIZE[d.size], d.traitName], lines: ['領主 ' + domOwnerText(d.owner), '情勢 ' + domStage(d.mood) + '（' + d.mood + '）', d.war ? '戦争の準備中' : d.protected ? '今は守られている' : null].filter(Boolean) } : null; },
+    var nodes = r.domains.map(function (d) { var cl = domCls(d.owner), sd = domSide(cl); return { id: d.id, x: d.x, y: d.y, w: [0, 14.5, 17, 20][d.size] || 14.5, art: domArt(d.trait), flag: sd && sd[1] ? domArt(sd[1]) : null, name: d.name, cls: cl, war: !!d.war, shield: !!d.protected,
+        label: d.name + '（' + DOM_SIZE[d.size] + '・' + d.traitName + '）・' + domOwnerText(d.owner) }; }), cap = Object.assign({ w: DOM_CAP_W }, r.capital);
+    domLayout(cap, nodes);
+    return { continent: r.continent, here: r.continent === r.here, capital: cap, lines: lines, nodes: nodes,
+      card: function (id) { var d = by[id]; return d ? { id: d.id, title: d.name, art: d.trait, pills: ['大きさ ' + DOM_SIZE[d.size], d.traitName], lines: ['領主 ' + domOwnerText(d.owner), '情勢 ' + domStage(d.mood) + '（' + d.mood + '）', d.war ? '戦争の準備中' : d.protected ? '今は守られている' : null].filter(Boolean) } : null; },
+      capArt: domArt('cap_' + r.continent),
+      kinds: DOM_KINDS.filter(function (k) { return r.domains.some(function (d) { return d.trait === k; }); }).map(function (k) { return { key: k, name: r.domains.filter(function (d) { return d.trait === k; })[0].traitName }; }),
+      sides: DOM_SIDES.filter(function (s) { return s[0] === 'mine' || r.domains.some(function (d) { return domCls(d.owner) === s[0]; }); }).map(function (s) { return { cls: s[0], art: s[1], name: s[2] }; }), // 凡例は、この大陸にいる持ち主だけ
       mine: (r.mine || []).map(function (d) { return { id: d.id, label: d.name, sub: CONTINENT_NAMES[d.continent] + '・情勢 ' + domStage(d.mood) + '・' + (d.job ? '改革中：' + d.job : '改革は空き'), value: '蔵 ' + fmtShort(d.coffer), idle: !d.job }; }), countText: (r.mine || []).length + 'か所', overText: (r.mine || []).length >= (r.overFrom || 3) ? '領地がふえるほど維持費が上がり、' + ((r.overFrom || 3) + 1) + 'つ目からは、すべての領地の情勢が下がりやすくなります。' : null,
       banners: r.banners, exposed: !!r.exposed, wars: (r.wars || []).map(function (w) { return { id: w.domainId, text: domWarText(w, nowMs), bad: !!w.defending }; }), rest: r.restWar ? '魔王軍との戦争の間は、領地の戦争は休みです。' : null,
       log: (r.log || []).map(function (x) { return { when: dateTimeText(x.atMs), text: x.text }; }) };
   }
   function domainDetailView(r, nowMs) {
     if (!r || !r.id) return null;
-    var L = r.lord, v = { id: r.id, name: r.name, mine: !!(r.owner && r.owner.mine), sizeText: '大きさ ' + (DOM_SIZE[r.size] || '—'), traitText: r.traitName + '：' + r.traitText, ownerText: domOwnerText(r.owner), mood: r.mood, stage: domStage(r.mood), fortText: '砦 ' + r.fort + '段', continent: r.continent,
+    var L = r.lord, v = { id: r.id, name: r.name, art: r.trait, side: domSide(domCls(r.owner)), mine: !!(r.owner && r.owner.mine), sizeText: '大きさ ' + (DOM_SIZE[r.size] || '—'), traitText: r.traitName + '：' + r.traitText, ownerText: domOwnerText(r.owner), mood: r.mood, stage: domStage(r.mood), fortText: '砦 ' + r.fort + '段', continent: r.continent,
       dev: r.dev || [], neighborText: '隣 ' + (r.neighbors || []).map(function (n) { return n.name; }).join('・'), war: r.war ? domWarText(r.war, nowMs) : null, protectText: r.protectMs ? dateTimeText(r.protectMs) + 'まで攻められない' : null,
       buy: r.buy, claim: r.claim, declare: r.declare, vacant: r.owner && r.owner.kind === 'vacant', npc: r.owner && r.owner.kind === 'npc', log: (r.log || []).map(function (x) { return { when: dateTimeText(x.atMs), text: x.text }; }), lord: null };
     if (L) v.lord = { coffer: L.coffer, cofferText: '蔵の銀貨 ' + fmtInt(L.coffer), incomeText: '1年（現実8時間）の上がり ' + fmtInt(L.income) + '・維持費 ' + fmtInt(L.upkeep), driftText: '情勢の動き 1年で ' + (L.drift > 0 ? '+' : '') + L.drift,
@@ -4534,6 +4567,7 @@
   return {
     // 12-24 首都と領地
     hasDomains: hasDomains, domainRowValue: domainRowValue, domainMapView: domainMapView, domainDetailView: domainDetailView, domainPreviewView: domainPreviewView, domainAmount: domainAmount, domStage: domStage,
+    domArt: domArt, DOM_KINDS: DOM_KINDS,
     DOM_REFORM_TEXT: DOM_REFORM_TEXT, DOM_BANNER_TEXT: DOM_BANNER_TEXT, DOM_NOTES: DOM_NOTES,
     tier: TIER_API, chap: CHAP_API, tomb: TOMB_API, // 12-24 案E・B
     rowc: ROWC_API, // 12-24 案C 一覧を札に
