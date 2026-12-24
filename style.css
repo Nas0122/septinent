@@ -1481,3 +1481,18 @@ button.li:disabled > .row-ic { opacity: .7; }
 .dom-conts { flex-wrap: wrap; }
 .dom-war.bad { border-left: 3px solid var(--accent2); }
 .dom-card { margin-top: 8px; }
+
+/* 12-24 まだできないこと：灰色 */
+.locked-li { opacity: .75; }
+.locked-li .li-main > span:first-child, .locked-li .mut { color: var(--muted); }
+
+/* 12-24 自由：仕掛ける・団・志 */
+.free-seg { flex-wrap: wrap; }
+.free-seg .pick-segb { flex: 0 0 auto; min-width: 64px; padding: 0 12px; font-size: 14px; letter-spacing: .05em; }
+.band-face { display: flex; flex-direction: column; align-items: center; gap: 8px; }
+.band-name { margin: 0; font-family: var(--serif); font-size: 20px; }
+.band-flag { display: grid; place-items: center; width: 96px; height: 96px; font-family: var(--serif); font-size: 44px; color: var(--fi); background: var(--fg); border: 1px solid var(--line); }
+.fs-square { height: 96px; } .fs-banner { height: 120px; clip-path: polygon(0 0, 100% 0, 100% 100%, 50% 82%, 0 100%); } .fs-swallow { clip-path: polygon(0 0, 100% 0, 82% 50%, 100% 100%, 0 100%); } .fs-triangle { width: 130px; clip-path: polygon(0 0, 100% 50%, 0 100%); padding-right: 40px; box-sizing: border-box; }
+.fs-shield { border-radius: 8px 8px 48px 48px; } .fs-round { border-radius: 50%; }
+.fg-red { --fg: #a63232; } .fg-blue { --fg: #2f4f8f; } .fg-green { --fg: #3b6b45; } .fg-yellow { --fg: #d9b23c; } .fg-purple { --fg: #64407f; } .fg-white { --fg: #f6f1e6; } .fg-black { --fg: #26221f; } .fg-brown { --fg: #7a5232; }
+.fi-red { --fi: #a63232; } .fi-blue { --fi: #2f4f8f; } .fi-green { --fi: #3b6b45; } .fi-yellow { --fi: #d9b23c; } .fi-purple { --fi: #64407f; } .fi-white { --fi: #f6f1e6; } .fi-black { --fi: #26221f; } .fi-brown { --fi: #7a5232; }

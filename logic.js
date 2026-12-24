@@ -643,7 +643,7 @@
     ((status && status.availablePolicies) || []).forEach(function (id) {
       var p = getPolicy(E, id);
       if (!p) return;
-      var item = { id: p.id, name: p.name, note: questNote(E, p, status) || policyNote(E, p), combat: !!p.combat, action: p.action };
+      var item = { id: p.id, name: p.name, note: questNote(E, p, status) || policyNote(E, p), combat: !!p.combat, action: p.action, path: p.path || null };
       if (p.quest) item.tier = p.quest.tier;
       out.all.push(item);
       if (p.action === 'train') out.train.push(item);
@@ -894,6 +894,7 @@
       out.push({ id: 'guild', label: 'ギルド（段階②）', live: false });
       out.push({ id: 'market', label: '市場（段階②）', live: false });
     } else {
+      if (s2.bandId) out.push({ id: 'band', label: s2.bandName || '団', live: true }); // 12-24 小さな団
       if (s2.guildId) out.push({ id: 'guild', label: s2.guildName || 'ギルド', live: true });
       out.push({ id: 'market', label: '市場', live: true });
     }
@@ -906,7 +907,9 @@
     var g = open.guild && open.guild.guildId ? open.guild : null;
     var name = g ? (g.name || GUILD_NAMES[g.guildId] || null) : null;
     (rooms || []).forEach(function (r) { if (r && r.room === 'guild' && g && r.scope === g.guildId && r.name) name = r.name; });
-    return { on: true, guildId: g ? g.guildId : null, guildName: name };
+    var bd = open.band && open.band.id ? open.band : null, out = { on: true, guildId: g ? g.guildId : null, guildName: name };
+    if (bd) { out.bandId = bd.id; out.bandName = bd.name; } // 12-24 小さな団
+    return out;
   }
   // 画面の部屋 → サーバーに送る { room, continent?, friend?, guild? }（使えない部屋は null）
   // ギルドの部屋は自分の所属でサーバーが決める。guild は画面の置き場と Realtime のために持つ（違えば not_your_guild）
@@ -916,6 +919,7 @@
     if (roomId === 'friend') return friendKey ? { room: 'friend', friend: friendKey } : null;
     if (roomId === 'guild') return s2 && s2.on && s2.guildId ? { room: 'guild', guild: s2.guildId } : null;
     if (roomId === 'market') return s2 && s2.on ? { room: 'market' } : null;
+    if (roomId === 'band') return s2 && s2.bandId ? { room: 'band', band: s2.bandId } : null;
     return null;
   }
   // 画面に持っておく発言の置き場の鍵
@@ -923,6 +927,7 @@
     if (!params) return null;
     if (params.room === 'guild') return 'guild:' + params.guild;
     if (params.room === 'market') return 'market';
+    if (params.room === 'band') return 'band:' + params.band;
     return params.room === 'continent' ? 'continent:' + params.continent : (params.room === 'friend' ? 'friend:' + params.friend : 'server');
   }
   // Realtime（postgres_changes）の絞り込み（列=eq.値 の1つだけ）
@@ -932,6 +937,7 @@
     if (params.room === 'friend') return 'room=eq.friend';   // フレンドの部屋はまとめて受ける（RLS で自分の部屋だけ届く）
     if (params.room === 'guild') return 'guild_id=eq.' + params.guild; // ギルドは room ではなくギルドidで受ける（仕様）
     if (params.room === 'market') return 'room=eq.market';
+    if (params.room === 'band') return 'band_id=eq.' + params.band;
     return 'room=eq.server';
   }
   // Realtime で届いた行 → 画面の発言（サーバーの chat_list と同じ形）
@@ -939,13 +945,16 @@
     if (!row || typeof row.id !== 'string' || typeof row.body !== 'string') return null;
     var mine = false;
     (myCharIds || []).forEach(function (c) { if (c && c === row.sender_char_id) mine = true; });
-    return { id: row.id, room: row.room, continent: row.continent || null, friend: row.pair_key || null, guild: row.guild_id || null, sender: String(row.sender_display || ''),
+    var out = { id: row.id, room: row.room, continent: row.continent || null, friend: row.pair_key || null, guild: row.guild_id || null, sender: String(row.sender_display || ''),
       senderCharId: row.sender_char_id || null, body: row.body, atMs: Number(row.created_ms), mine: mine };
+    if (row.band_id) out.band = row.band_id; // 12-24 小さな団
+    return out;
   }
   function messageCacheKey(m) {
     if (!m) return null;
     if (m.room === 'guild') return m.guild ? 'guild:' + m.guild : null;
     if (m.room === 'market') return 'market';
+    if (m.room === 'band') return m.band ? 'band:' + m.band : null;
     return m.room === 'continent' ? 'continent:' + m.continent : (m.room === 'friend' ? 'friend:' + m.friend : (m.room === 'server' ? 'server' : null));
   }
   // 発言を足す（同じ id は1つ・古い順・7日より古いものは落とす・多すぎれば古いほうから落とす）
@@ -1908,7 +1917,7 @@
     unknown_profession: 'その職業はありません', not_adult: '職業に就けるのは成人の儀のあとです', stat_short: '能力が足りません',
     already: 'もうその職業にしています', bad_slot: '本業か副業を選んでください', empty: '職業に就いていません',
     no_quest: '今は昇格の依頼が来ていません', cannot_join: 'その職業には就けません', same_job: 'もうその職業にしています', no_slot: '空いている枠がありません',
-    no_passport: '通行証がありません', passport_expired: '通行証の期限が切れています。取り直してください', expired: '期限が切れています',
+    no_passport: '通行証がありません。職業か勢力の階級を上げるか、功績をためると出ます', passport_expired: '通行証の期限が切れています。取り直してください', expired: '期限が切れています',
     not_eligible: '通行証の条件が足りません', wanted: '手配されているので通行証が出ません', wanted_refused: '手配されているので通行証が出ません',
     too_early: 'まだ更新できません', already_valid: 'もう使える通行証があります', no_money: '銀貨が足りません',
     same_continent: 'もうその大陸にいます', unknown_continent: 'その大陸はありません', not_at_port: '港にいません',
@@ -2787,8 +2796,8 @@
       self: '自分は選べません', not_found: '相手が見つかりません', target_missing: '相手は今キャラがいません', bad_args: '入れたものを確かめてください',
       target_dead: '相手は亡くなっています', target_sleeping: '相手は眠っています', target_near_death: '相手は瀕死です', other_continent: '同じ大陸の人だけです',
       retry: '読み込めませんでした。もう一度押してください' },
-    faction: { unknown_faction: 'その勢力はありません', already_member: 'もう入っています', exclusive: '騎士団と盗賊ギルドには同時に入れません', not_member: '入っていません',
-      exposed: '正体が知られているので抜けられません', level: 'その段はまだ受けられません', unknown_request: 'その依頼はありません', unknown_job: 'その依頼はありません' },
+    faction: { unknown_faction: 'その勢力はありません', already_member: 'もう入っています', exclusive: '騎士団と盗賊ギルドには同時に入れません。今の勢力を抜けると入れます', not_member: '入っていません',
+      exposed: '正体が知られたので、この人生では抜けられません', level: 'その段はまだ受けられません', unknown_request: 'その依頼はありません', unknown_job: 'その依頼はありません' },
     wanted: { no_bounty: '懸賞金はかかっていません', not_enough: '銀貨が足りません', not_wanted: 'この人は手配されていません', target_protected: '捕まえに来られたばかりです',
       daily_limit: '今日はもう追える回数がありません' },
     raid: { not_member: '盗賊か魔王軍の人だけが襲えます', target_protected: '相手は襲われたばかりです', daily_limit: '今日はもう襲える回数がありません',
@@ -2861,6 +2870,43 @@
     if (f.exposed) return '正体が知られた';
     var w = wantedOf(f);
     return w && w.level > 0 ? (w.name || '手配') : 'なし';
+  }
+  /* ---- 12-24 まだできないこと（本人「2 灰色でも出す」。仕組みは今のまま、理由と条件をはっきり） ----
+   * 今の一覧の下に、灰色でまとめて並べる。W.lockedView(open, 画面) → [{ label, why }]。できるようになったら上の一覧に出て、ここからは消える
+   * 画面：act 行動／battle 戦い／fam 家族／more その他／factions 勢力／travel 旅 */
+  function lockedView(o, page) {
+    var ch = o && o.character; if (!ch || ch.alive === false) return [];
+    var out = [], f = factionsOf(o), age = ch.age || 0, s3 = hasStage3(o), t = o.travel || {}, prof = o.prof || {}, band = o.band;
+    var add = function (label, why) { out.push({ label: label, why: why }); };
+    var pass = !!(t.passport && t.valid !== false) || !!memberOf(f, 'bandit') || !!t.freeMoveLeft;
+    if (page === 'act') {
+      if (!ch.path) add('志ごとの修行・依頼', '12歳の成人の儀で志を選ぶとできます');
+      if (s3 && !pass && t.passport !== undefined) add('別の大陸へ行く', '通行証がいります。職業か勢力の階級を上げるか、功績をためると出ます');
+      if (s3 && !crafterOf(o)) add('物を作る', '職業で、鍛冶師・防具師・細工師・錬金術師のどれかに就くとできます');
+      if (hasStage3B(o) && prof.main !== 'merchant' && prof.side !== 'merchant') add('市場に店を出す', '職業で商人に就くとできます。商人でない人は、商人の店に売り物を預けられます');
+    }
+    if (page === 'battle' && hasStage3C(o)) {
+      if (!canRaidOf(o)) add('襲撃', '盗賊ギルドか魔王軍に入るとできます');
+      if (!isKnight(o)) add('護衛を引き受ける', '騎士団に入るとできます');
+    }
+    if (page === 'battle' && s3 && !crafterOf(o)) add('装備を作る', '職業で、鍛冶師・防具師・細工師・錬金術師のどれかに就くとできます');
+    if (page === 'battle' && o.schools && !((o.schools.martial || {}).stage >= 6 || (o.schools.magic || {}).stage >= 6)) add('弟子をとる', '流派の段位が「達人」になるとできます');
+    if (page === 'factions' && f) {
+      if (!isKnight(o)) add('騎士団の依頼と護衛', memberOf(f, 'bandit') ? '盗賊ギルドを抜けてから、騎士団に入るとできます' : '騎士団に入るとできます。手配されている間は入れません');
+      if (!memberOf(f, 'bandit')) add('盗賊の依頼・通行証なしの旅', isKnight(o) ? '騎士団を抜けてから、盗賊ギルドに入るとできます' : '盗賊ギルドに入るとできます');
+      if (isDemonOf(o) && f.exposed) add('魔王軍を抜ける', '正体が知られたので、この人生では抜けられません');
+    }
+    if (page === 'fam') {
+      if (age < 16) add('結婚', '16歳になるとできます');
+      var kids = Array.isArray(ch.children) ? ch.children : [];
+      if (!kids.some(function (c) { return c && c.age >= 12 && !c.unavailable; })) add('子孫に移る', '12歳以上の子がいるとできます。いないと、亡くなったとき生まれ変わります');
+    }
+    if (page === 'more') {
+      if (o.guild === null) add('ギルドの治め方', 'ギルドに入ると見られます。決められるのは長と役職の人です');
+      if (band === null) add('団の財布とチャット', '団を作るか、誘いを受けて入るとできます');
+      else if (band && !band.isLeader) add('団の名前と旗を変える・人を誘う', '団長だけができます');
+    }
+    return out;
   }
   function canRaidOf(open) {
     var f = factionsOf(open);
@@ -3269,6 +3315,19 @@
   PAGES.wanted = { tab: 'act', title: '懸賞金と手配書' };
   PAGES.raid = { tab: 'battle', title: '襲撃' };
   PAGES.raidHistory = { tab: 'battle', title: '襲撃などの記録' };
+  /* ---- 12-24 自由：仕掛ける・団・志のことば ---- */
+  PAGES.deals = { tab: 'act', title: '仕掛ける' };
+  PAGES.band = { tab: 'more', title: '団' };
+  var DEAL_PLACES = [{ id: 'town', label: '町' }, { id: 'market', label: '市場' }, { id: 'shop', label: '店' }, { id: 'manor', label: '館' }, { id: 'road', label: '街道' }, { id: 'dojo', label: '道場' }];
+  var DEAL_NAMES = { gift: '贈る', ask: '頼む', hire: '雇う' };
+  var FLAG_MARKS = { sword: '剣', star: '星', wolf: '狼', bird: '鳥', flower: '花', book: '本', hammer: '槌', wave: '波', flame: '炎', moon: '月', crown: '冠', tree: '木' };
+  var FLAG_COLORS = { red: '赤', blue: '青', green: '緑', yellow: '黄', purple: '紫', white: '白', black: '黒', brown: '茶' };
+  function flagText(f) { return (FLAG_COLORS[f.ground] || '') + '地に' + (FLAG_COLORS[f.ink] || '') + 'の' + (FLAG_MARKS[f.symbol] || 'しるし'); }
+  function dealMoodText(n) { return '性格 ' + n.temper + '・好感度' + fmtInt(n.affection) + (n.grudge >= 1 ? '・恨み' + fmtInt(n.grudge) : '') + (n.debt > 0 ? '・恩を貸している' : (n.debt < 0 ? '・恩を借りている' : '')); }
+  function dealSubText(x) { return [x.cost > 0 ? '銀貨' + fmtInt(x.cost) + 'を払う' : null, x.maxSilver > 0 ? '銀貨は最大' + fmtInt(x.maxSilver) : null, x.risk && !(x.cost > 0 && /^(銀貨|給金|謝礼)/.test(x.risk)) ? String(x.risk).replace(/。$/, '') : null].filter(Boolean).join('・') || '失敗はありません'; }
+  function dealConfirmText(x) { return (typeof x.percent === 'number' ? 'うまくいく見込みは' + x.percent + '%。' : '') + dealSubText(x) + '。'; }
+  function dealResultText(r) { return String(r.message || (r.success ? 'うまくいきました' : 'うまくいきませんでした')).replace(/。$/, '') + (r.silver && !/銀貨/.test(r.message || '') ? '（銀貨' + (r.silver > 0 ? '＋' : '−') + fmtInt(Math.abs(r.silver)) + '）' : ''); }
+  function pathTabs(E, own) { var short = { martial: '武', scholar: '学び', trade: '商い', mystic: '秘術', faith: '祈り', free: '自由' }; return E.PATHS.slice().sort(function (a, b) { return (b.id === own) - (a.id === own); }).map(function (p) { return { id: p.id, label: (short[p.id] || p.name) + (p.id === own ? '★' : '') }; }).concat([{ id: 'common', label: 'だれでも' }]); }
   PAGES.guards = { tab: 'battle', title: '護衛' };
   PAGES.seize = { tab: 'more', title: 'ギルドを奪う' };
   PAGES.war = { tab: 'battle', title: '戦争の様子' };
@@ -4328,7 +4387,8 @@
     if (kids > 0) feats.push('子 ' + kids + '人');
     if (typeof ch.generation === 'number' && ch.generation > 1) feats.push(ch.generation + '代目');
     var t = tierOfRank(ch.rank), tt = tombTitles(ch, open ? open.titles : null, listRes);
-    return { name: fullName(ch), who: [raceNameOf(E, ch.race), sexName(ch.sex)].join('・'), spanText: span,
+    var ln = ch.alive === false && ch.lifeName && ch.lifeName.name ? ch.lifeName : null; // 12-24 人生の名前
+    return { name: fullName(ch), lifeName: ln ? ln.name : '', lifeText: ln ? ln.text || '' : '', who: [raceNameOf(E, ch.race), sexName(ch.sex)].join('・'), spanText: span,
       ageText: typeof ch.age === 'number' ? '享年 ' + fmtInt(ch.age) + '歳' : '', causeText: ch.alive === false ? causeText(ch.deathCause) + 'により' : '',
       rankText: ch.rank && ch.rank.name ? '階級 ' + ch.rank.name : '', tier: t, tierCls: 'tier-' + t,
       abilities: top, feats: feats, titles: tt.list, titleScope: tt.scope, titleNote: tt.note,
@@ -4603,7 +4663,7 @@
     // 12-23 段階③ まとまり③④（S3C）
     FACTION_NOTES: FACTION_NOTES, WANTED_NOTES: WANTED_NOTES, RAID_NOTES: RAID_NOTES, GUARD_NOTES: GUARD_NOTES, SEIZE_NOTES: SEIZE_NOTES, WAR_NOTES: WAR_NOTES,
     TOURN_NOTES: TOURN_NOTES, S3C_ERRORS: S3C_ERRORS, S3_PAGE_IDS: S3_PAGE_IDS, eventTone: eventTone, hasStage3C: hasStage3C, hasStage3D: hasStage3D,
-    isStage3Page: isStage3Page, s3cErrorMessage: s3cErrorMessage, factionRowValue: factionRowValue, wantedRowValue: wantedRowValue, canRaidOf: canRaidOf,
+    isStage3Page: isStage3Page, s3cErrorMessage: s3cErrorMessage, factionRowValue: factionRowValue, wantedRowValue: wantedRowValue, canRaidOf: canRaidOf, lockedView: lockedView, DEAL_PLACES: DEAL_PLACES, DEAL_NAMES: DEAL_NAMES, FLAG_MARKS: FLAG_MARKS, flagText: flagText, dealMoodText: dealMoodText, dealSubText: dealSubText, dealConfirmText: dealConfirmText, dealResultText: dealResultText, pathTabs: pathTabs,
     isKnight: isKnight, isDemonOf: isDemonOf, wantedDots: wantedDots, perkLines: perkLines, myWantedView: myWantedView, factionsView: factionsView,
     factionJoinConfirmText: factionJoinConfirmText, factionLeaveConfirmText: factionLeaveConfirmText, requestDoneText: requestDoneText,
     shadyConfirmText: shadyConfirmText, shadyDoneText: shadyDoneText, wantedListView: wantedListView, targetParams: targetParams,
