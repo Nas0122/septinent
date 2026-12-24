@@ -1903,6 +1903,7 @@
   function renderTower(box) {
     var o = state.open, tv = W.towerView(o.status);
     if (!tv) { note(box, '塔の情報がありません。'); return; }
+    healCard(box);
     var head = el('div', 'tower-head');
     if (tv.next) {
       head.appendChild(el('p', 'mut', '次の階'));
@@ -2403,9 +2404,21 @@
     row(g, { label: '作戦', value: sv.text + (sv.isDefault ? '（まだ決めていない）' : ''), onClick: function () { go('strategy'); } });
   }
 
+  // 12-24 瀕死の治療：瀕死のときだけ、狩り・塔・主の画面の一番上に出す
+  function healCard(box) {
+    var hv = W.healView(state.open);
+    if (!hv) return;
+    var p = padBox(box, 'stack top-gap');
+    var b = btn(hv.button, function () { act('heal', {}, { done: function () { toast('治療を受けて全快しました'); } }); }, 'pri');
+    b.disabled = state.acting || !hv.canPay;
+    p.appendChild(b);
+    if (hv.blockedText) p.appendChild(el('p', 'mut center', hv.blockedText));
+    note(box, hv.text);
+  }
   function renderHunt(box) {
     var o = state.open, hv = W.huntView(o);
     if (!hv) { note(box, '狩りの情報がサーバーの返事にありません。'); return; }
+    healCard(box);
     if (hv.raidText) note(box, '⚠ ' + hv.raidText).className = 'note warn';
     sec(box, '狩り場を選ぶ');
     var sel = state.c.huntArea;
@@ -2440,25 +2453,32 @@
     if (!hv.areas.length) note(box, '狩り場ごとの見込みは、まだサーバーが計算できません。');
     var p = padBox(box, 'stack top-gap');
     var name = sel ? (hv.areas.filter(function (a) { return a.id === sel; })[0] || {}).name : 'おまかせ';
-    var b2 = btn('「' + name + '」で戦う', function () {
-      act('hunt', sel ? { area: sel } : {}, { done: function (r) {
-        var a = r.result && r.result.action, h = a && a.hunts && a.hunts[0];
+    var opts = W.huntBatchOptions(o.status), cnt = opts.some(function (x) { return x.n === state.c.huntBatch; }) ? state.c.huntBatch : 1;
+    if (opts.length > 1) p.appendChild(segButtons('batch-seg', opts, function (x) { return x.n === cnt; }, function (x) { state.c.huntBatch = x.n; renderScroll(); }));
+    var b2 = btn('「' + name + '」で戦う' + (cnt > 1 ? '×' + cnt : ''), function () {
+      var q = sel ? { area: sel } : {};
+      if (cnt > 1) q.count = cnt;
+      act('hunt', q, { done: function (r) {
+        var a = r.result && r.result.action, hs = (a && a.hunts) || [], h = hs[hs.length - 1]; // まとめてのときは最後の戦い
         var bl = h ? W.battleResultLines('hunt', h, E) : null;
-        state.c.lastBattle.hunt = bl;
+        state.c.lastBattle.hunt = bl; state.c.lastHuntBatch = W.huntBatchView(a, E);
         resultOr(W.rw.fromAction(E, a), bl ? bl.summary : W.actionResultText(E, a)); // 12-24 案A：結果の窓
       } });
     }, 'pri');
     b2.disabled = state.acting || !hv.canHunt;
     p.appendChild(b2);
     if (hv.blockedText) p.appendChild(el('p', 'mut center', hv.blockedText));
-    if (state.c.lastBattle.hunt) { sec(box, '前回の戦い'); battleCard(box, state.c.lastBattle.hunt); }
+    var hb = state.c.lastHuntBatch;
+    if (hb) { sec(box, '前回のまとめ'); infoBox(box, hb.title, hb.lines.concat([hb.stopText])); }
+    if (state.c.lastBattle.hunt) { sec(box, hb ? '最後の戦い' : '前回の戦い'); battleCard(box, state.c.lastBattle.hunt); }
     strategyRow(box);
-    note(box, '負けると瀕死になり、まれに戦死します（5%）。逃げる線を決めておくと、危ないときに逃げ帰ります（瀕死にはならず、体調が下がるだけ）。');
+    note(box, '負けると瀕死になり、まれに戦死します（5%）。逃げる線を決めておくと、危ないときに逃げ帰ります（瀕死にはならず、体調が下がるだけ）。' + (opts.length > 1 ? 'まとめているときは、負けるか逃げ帰ったらそこで止まります。' : ''));
   }
 
   function renderBoss(box) {
     var o = state.open, bv = W.bossView(o, E), ch = o.character;
     if (!bv) { note(box, '大陸の主の情報がサーバーの返事にありません。'); return; }
+    healCard(box);
     var hero = el('div', 'place-hero boss-hero' + (bv.present ? '' : ' away'));
     var ca = W.continentArt(bv.continent || ch.continent);
     if (ca) hero.style.backgroundImage = 'linear-gradient(rgba(18,14,12,.15), rgba(18,14,12,.6)), ' + artVar('art/bg_' + ca + '.jpg');

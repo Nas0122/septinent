@@ -522,6 +522,32 @@
     var m = status && typeof status.actionBatchMax === 'number' ? Math.floor(status.actionBatchMax) : 1;
     return m > 1 ? [{ n: 1, label: '1回' }, { n: m, label: 'まとめて' + m + '回' }] : [{ n: 1, label: '1回' }];
   }
+  // 狩りの回数の選び方（12-24）。狩りをまとめてできないサーバー（huntBatchMax がない）には1回だけ
+  function huntBatchOptions(status) { return batchOptions({ actionBatchMax: status && status.huntBatchMax }); }
+  // 瀕死の治療（12-24）。瀕死でない・サーバーがまだ対応していないときは null
+  function healView(open) {
+    var h = open && open.status && open.status.heal;
+    if (!h || !h.need || typeof h.cost !== 'number') return null;
+    var again = h.sameDayMult > 1 ? '同じ日にもう一度受けると銀貨' + fmtInt(h.cost * h.sameDayMult) + 'です。夜0時に元の額に戻ります。' : '何回でも同じ額です。';
+    return { cost: h.cost, canPay: !!h.canPay, button: '治療する（銀貨' + fmtInt(h.cost) + '）',
+      text: '治療を受けると体調が全快し、すぐ狩りと塔に出られます。' + again, blockedText: h.canPay ? null : '銀貨が足りません（' + fmtInt(h.cost) + '枚要ります）' };
+  }
+  // 狩りをまとめてしたときの結果の合計（12-24）。1回だけのときは null
+  function huntBatchView(res, E) {
+    var hs = (res && res.hunts) || [];
+    if (!res || !(res.asked > 1) || !hs.length) return null;
+    var wins = hs.filter(function (h) { return h.outcome === 'won' || h.outcome === 'foe_fled'; }).length, last = hs[hs.length - 1], silver = 0, mats = {}, gear = [], nm = 0;
+    hs.forEach(function (h) {
+      silver += h.silver || 0;
+      (h.materials || []).forEach(function (m) { var n = m.key ? materialName(m.key, E) : (m.name || '素材'); mats[n] = (mats[n] || 0) + 1; nm++; });
+      (h.items || []).forEach(function (it) { gear.push((it.name || '装備') + (typeof it.soldFor === 'number' ? '（売った）' : '')); });
+    });
+    var stop = last.outcome === 'fled' ? '逃げ帰ったので止まりました（体調が下がっています）' : (last.outcome === 'near_death' ? '敗れて瀕死になったので止まりました' : (last.outcome === 'died' ? '戦死しました' : null));
+    return { count: hs.length, asked: res.asked, wins: wins, silver: silver, materialCount: nm, gearCount: gear.length, stopText: hs.length < res.asked || last.outcome === 'near_death' || last.outcome === 'died' ? stop : null,
+      outcome: last.outcome, title: hs.length + '回戦って' + wins + '勝',
+      lines: ['銀貨 +' + fmtInt(silver), nm ? '素材 ' + nm + '個：' + Object.keys(mats).map(function (k) { return k + '×' + mats[k]; }).join('・') : '素材 なし',
+        gear.length ? '装備 ' + gear.length + '個：' + gear.join('・') : '装備 なし'] };
+  }
   // 今日、世界（情勢・魔王軍の勢力・塔の点）を動かせる回数を使い切ったときの一言。まだ残っていれば null
   function worldShareText(open) {
     var w = open && open.status && open.status.worldShare;
@@ -753,6 +779,7 @@
   /* ---------- サーバーのエラー（工程9で増えた分） ---------- */
   var API_MESSAGES_MORE = {
     no_action_points: '行動力がありません。10分に1回戻ります',
+    not_near_death: '瀕死ではないので、治療は要りません',
     cannot_climb: '今は塔に登れません',
     not_enough_silver: '銀貨が足りません',
     too_young: 'まだ若すぎます（結婚は16歳から）',
@@ -4065,7 +4092,14 @@
       lead = t ? (t.lost ? t.lostFloor + '階で敗北' : (t.fled ? (t.fledFloor || t.to + 1) + '階で逃げ帰った'
         : (t.reachedTop ? '最上階' : t.from + '→' + t.to + '階' + (t.newRecord ? '（自己最高）' : '')))) : ''; // 12-24 結果の帯
     } else if (kind === 'hunt') {
-      var h = (res.hunts || [])[0], b = h ? battleResultLines('hunt', h, E) : null;
+      var h = (res.hunts || [])[0], b = h ? battleResultLines('hunt', h, E) : null, hb = huntBatchView(res, E);
+      if (hb) { // 12-24 まとめて：合計を1回で出す
+        key = hb.outcome === 'near_death' || hb.outcome === 'died' ? 'lose' : (hb.wins ? 'win' : 'bad');
+        line = lead = hb.title + (hb.outcome === 'near_death' ? '・瀕死' : (hb.outcome === 'fled' ? '・逃げ帰った' : ''));
+        var got = [hb.materialCount ? '素材' + hb.materialCount : null, hb.gearCount ? '装備' + hb.gearCount : null].filter(Boolean).join('・');
+        if (got) items.push(got + '個');
+        return rwMake(kind, key, line, gains, items, lead);
+      }
       key = !b ? 'good' : (b.good ? 'win' : (b.bad ? 'lose' : 'bad'));
       line = b ? b.foe + 'と戦い' + b.outcomeText : pname;
       if (b) b.loot.filter(rwNotSilver).forEach(function (x) { items.push(x); });
@@ -4484,7 +4518,7 @@
     uiCurrent: uiCurrent, pageTitle: pageTitle, barInfo: barInfo, combatPowerOf: combatPowerOf, hudInfo: hudInfo, hudMarks: hudMarks /* 12-24 帯の印（仮） */, fmtShort: fmtShort, regionView: regionView, seasonText: seasonText, stageLabel: stageLabel,
     seasonName: seasonName, yearText: yearText, towerYear: towerYear, worldCalendar: worldCalendar, calendarText: calendarText, worldLine: worldLine, skillOf: skillOf,
     nextStepsView: nextStepsView, hideStep: hideStep, STEP_HIDE_MS: STEP_HIDE_MS, // 12-24 次の一手
-    liveActionPoints: liveActionPoints, batchOptions: batchOptions, worldShareText: worldShareText, pendingItems: pendingItems, offlineSummary: offlineSummary, logItems: logItems,
+    liveActionPoints: liveActionPoints, batchOptions: batchOptions, huntBatchOptions: huntBatchOptions, healView: healView, huntBatchView: huntBatchView, worldShareText: worldShareText, pendingItems: pendingItems, offlineSummary: offlineSummary, logItems: logItems,
     actionLists: actionLists, actionResultText: actionResultText, towerView: towerView, policyName: policyName,
     policyToggle: policyToggle, buildPolicy: buildPolicy, policyText: policyText,
     SPOUSE_SEX_LABELS: SPOUSE_SEX_LABELS, ADOPTION_COST: ADOPTION_COST, ADOPTION_HEIR_EXTRA: ADOPTION_HEIR_EXTRA, giftPrice: giftPrice,
