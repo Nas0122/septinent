@@ -3903,7 +3903,8 @@
   /* ===== 12-24 段階④ ここまで ===== */
   /* ===== 12-24 画面の質感と結果の窓（案D・A）ここから =====
    * 案D：画面全体に紙の目と端の暗さを重ね、体調が悪い・手配中・戦争中は画面のふちを赤くゆっくり脈打たせる（決まりは fxEdge）。
-   * 案A：修行・依頼・塔・戦い・職業の昇格・階級が上がった・姿が変わったあとに「結果の窓」を出す（中身は rw*）。
+   * 案A：修行・依頼・塔・戦い・職業の昇格・階級が上がった・姿が変わったあとに結果を出す（中身は rw*）。
+   *   12-24 結果の帯（本人「2」）：大きい窓はやめ、全部の行動で上の帯のすぐ下に細い帯を1本（数字だけ・押せない・自分で消える。rwStrip）。
    * 値はすべて今までのサーバーの返事（character.health・hunt.blockedBy・status.tower.blockedBy・factions・war・各操作の result）。新しいサーバーの値は使わない。
    * DOM なし（テスト：web/tests/ui-d.test.mjs・ui-a.test.mjs）。画面は app.js の「12-24 画面の質感と結果の窓」、見た目は style.css の同じ名前の節
    */
@@ -3958,16 +3959,27 @@
     lose: ['lose', '敗', 'bad'], rank: ['great', '昇', 'great'], evolve: ['great', '化', 'great'] };
   var RW_LINE_MAX = 46; // ★仮：ひとことの長さ（越えたら…）
   var RW_ABILITY_MAX = 4; // ★仮：数え上げる能力は増え減りの大きい順に4つまで
-  var RW_ALWAYS_FULL = ['rank', 'evolve']; // ★仮：階級・姿はめったにないので毎回大きい版
+  // 12-24 結果の帯（本人「2」）：大きい版・短い版はやめ、1回目から全部の行動で上の細い帯に数字だけ
+  var RW_STRIP_MS = 2200; // ★仮：帯はこの時間で自分で消える（次の結果が来たらすぐ入れ替え）
+  var RW_STRIP_PARTS = 4; // ★仮：帯に並べる数は4つまで（銀貨・名声が先、能力は大きい順。手に入れた物も1つに数える）
+  var RW_STRIP_LEAD_MAX = 22, RW_STRIP_ITEM_MAX = 14; // ★仮：帯の頭の言葉・手に入れた物の長さ（越えたら…）
+  var RW_MERGE_MS = 400; // 階級・姿の知らせと行動の結果がこの間に続いたら1本の帯にまとめる
   function rwShort(t, max) {
     var s = typeof t === 'string' ? t.replace(/[ \t\r\n\f\v]+/g, ' ').trim() : ''; // 全角の空白（決闘の「　」）は残す
     var n = max || RW_LINE_MAX;
     return s.length > n ? s.slice(0, n - 1) + '…' : s;
   }
-  function rwMake(kind, key, line, gains, items) {
+  // 12-24 結果の帯（本人「2」）：lead＝帯の頭に出す短い言葉（戦いは勝ち負け・塔は階・昇格や階級や姿は新しい名前。修行・依頼はふつうは空で数字だけ）
+  function rwLeadOf(kind, key, line) {
+    if (['hunt', 'boss', 'spar', 'duel'].indexOf(kind) >= 0) return RW_TITLES[key];
+    if (kind === 'tower') return ''; // 塔は rwFromAction が階を入れる
+    if (kind === 'train' || kind === 'request') return key === 'lose' ? '亡くなった' : (key === 'bad' ? '戦いに敗れた' : '');
+    return rwShort(String(line || '').replace(/。$/, ''), RW_STRIP_LEAD_MAX);
+  }
+  function rwMake(kind, key, line, gains, items, lead) {
     var seal = RW_SEALS[key];
     return { kind: kind, key: key, title: RW_TITLES[key], crest: seal[0], glyph: seal[1], tone: seal[2], line: rwShort(line),
-      gains: gains || [], items: items || [] };
+      gains: gains || [], items: items || [], lead: typeof lead === 'string' ? lead : rwLeadOf(kind, key, line) };
   }
   function rwNum(x) { return typeof x === 'number' && isFinite(x); }
   // 数え上げる行：{ id, label, value（数）, digits, text（最後に出す文字） }
@@ -3995,7 +4007,7 @@
   function rwFromAction(E, res) {
     if (!res || typeof res !== 'object') return null;
     var kind = ['train', 'request', 'tower', 'hunt'].indexOf(res.kind) >= 0 ? res.kind : (res.tower ? 'tower' : (res.hunts ? 'hunt' : 'train'));
-    var gains = rwMoneyGains(res).concat(rwAbilityGains(E, res.gains)), items = [], key = 'good', line = '';
+    var gains = rwMoneyGains(res).concat(rwAbilityGains(E, res.gains)), items = [], key = 'good', line = '', lead;
     var pname = policyName(E, res.policy);
     if (res.items) items.push('成長の秘薬');
     if (kind === 'tower') {
@@ -4007,6 +4019,8 @@
       else key = t.to > t.from ? 'good' : 'bad';
       line = t ? (t.lost ? t.lostFloor + '階で敗れ、瀕死で戻った' : (t.fled ? (t.fledFloor || t.to + 1) + '階で逃げ帰った'
         : (t.reachedTop ? '最上階に着いた' : t.from + '階から' + t.to + '階まで登った' + (t.newRecord ? '（自己最高）' : '')))) : pname;
+      lead = t ? (t.lost ? t.lostFloor + '階で敗北' : (t.fled ? (t.fledFloor || t.to + 1) + '階で逃げ帰った'
+        : (t.reachedTop ? '最上階' : t.from + '→' + t.to + '階' + (t.newRecord ? '（自己最高）' : '')))) : ''; // 12-24 結果の帯
     } else if (kind === 'hunt') {
       var h = (res.hunts || [])[0], b = h ? battleResultLines('hunt', h, E) : null;
       key = !b ? 'good' : (b.good ? 'win' : (b.bad ? 'lose' : 'bad'));
@@ -4017,7 +4031,7 @@
       line = pname + (res.died ? '：亡くなった' : (res.defeated ? '：戦いに敗れた' : (res.items ? '：成長の秘薬を手に入れた' : '')));
     }
     if (res.died && key !== 'lose') key = 'lose';
-    return rwMake(kind, key, line, gains, items);
+    return rwMake(kind, key, line, gains, items, lead);
   }
   // 戦い（battleResultLines の boss／spar、duelResultView）→ 窓。raw は返事そのもの（銀貨の数）
   function rwFromBattle(b, raw) {
@@ -4045,21 +4059,45 @@
       : (typeof formName === 'string' && formName ? '「' + formName + '」の姿になった' : '新しい姿になった');
     return rwMake(fl, fl, line, [], []);
   }
-  // 大きい版（full）か短い版（short）か出さない（off）か。seen はこの開いているあいだに出した種類 { kind: 回数 }
-  function rwMode(seen, kind, enabled) {
-    if (enabled === false || !kind) return 'off';
-    if (RW_ALWAYS_FULL.indexOf(kind) >= 0) return 'full';
-    return seen && seen[kind] > 0 ? 'short' : 'full';
+  // 12-24 結果の帯（本人「2」）：出す（strip）か出さない（off）か。1回目も2回目も同じ細い帯（大きい版・短い版の区別はやめた）
+  function rwMode(kind, enabled) { return enabled === false || !kind ? 'off' : 'strip'; }
+  // 帯の中身（1行）：lead（頭の言葉）・parts（{ id, label, text, value, digits, up }。数え上げるのは value があるものだけ）・coin（銀貨が増えた）・text（1行の文）・aria
+  function rwStrip(win) {
+    if (!win || typeof win !== 'object' || !RW_SEALS[win.key]) return null;
+    var items = win.items || [], gains = (win.gains || []).slice(0, RW_STRIP_PARTS - (items.length ? 1 : 0));
+    var parts = gains.map(function (g) { return { id: g.id, label: g.label, text: g.text, value: g.value, digits: g.digits, up: g.up }; });
+    if (items.length) {
+      var lost = items.some(function (t) { return /奪われ/.test(t); });
+      parts.push({ id: 'items', label: '', text: items.length > 1 ? items.length + '品を手に入れた' : rwShort(items[0], RW_STRIP_ITEM_MAX), up: !lost });
+    }
+    var lead = typeof win.lead === 'string' ? win.lead : rwLeadOf(win.kind, win.key, win.line);
+    if (!lead && !parts.length) lead = win.title;
+    return rwStripOut(win, lead, parts);
   }
-  function rwSeen(seen, kind) { var s = {}; Object.keys(seen || {}).forEach(function (k) { s[k] = seen[k]; }); s[kind] = (s[kind] || 0) + 1; return s; }
+  function rwStripOut(w, lead, parts) {
+    var text = (lead || '') + (lead && parts.length ? ' ' : '') + parts.map(function (p) { return (p.label ? p.label + ' ' : '') + p.text; }).join('・');
+    return { kind: w.kind, key: w.key, tone: w.tone, crest: w.crest, glyph: w.glyph, title: w.title, lead: lead || '', parts: parts,
+      coin: parts.some(function (p) { return p.id === 'silver' && p.up; }), text: text, aria: w.title + '。' + text };
+  }
+  function rwIsFl(s) { return !!s && (s.kind === 'rank' || s.kind === 'evolve'); }
+  // 階級・姿の知らせと行動の結果が続いたとき（どちらが先でも）、行動の帯の後ろに新しい階級・姿を足す。それ以外は新しい方に入れ替え
+  function rwMerge(a, b) {
+    if (!a || !b) return b || a || null;
+    if (rwIsFl(a) === rwIsFl(b)) return b;
+    var base = rwIsFl(a) ? b : a, fl = rwIsFl(a) ? a : b;
+    var parts = base.parts.filter(function (p) { return p.id !== 'flourish'; }).concat([{ id: 'flourish', label: '', text: fl.lead || fl.title, up: true }]);
+    var m = rwStripOut(base, base.lead, parts);
+    m.aria = base.title + '。' + fl.title + '。' + m.text;
+    return m;
+  }
   // 設定の保存の値（prefs.js が文字で持つ）。'0' のときだけ出さない（はじめは出す）
   var RW_PREF_KEY = 'septinent.resultWindow';
   function rwPrefOn(raw) { return raw !== '0'; }
   function rwPrefRaw(on) { return on ? '1' : '0'; }
-  var RW_SHORT_MS = 1200; // 短い版はこの時間で自分で閉じる
   var FX_API = { edge: fxEdge, HEALTH_LOW: FX_HEALTH_LOW, HEALTH_DANGER: FX_HEALTH_DANGER, OPT_KEYS: DECO_OPT_KEYS };
   var RW_API = { fromAction: rwFromAction, fromBattle: rwFromBattle, fromProfQuest: rwFromProfQuest, fromFlourish: rwFromFlourish,
-    mode: rwMode, seen: rwSeen, prefOn: rwPrefOn, prefRaw: rwPrefRaw, PREF_KEY: RW_PREF_KEY, SHORT_MS: RW_SHORT_MS, TITLES: RW_TITLES, short: rwShort };
+    mode: rwMode, strip: rwStrip, merge: rwMerge, prefOn: rwPrefOn, prefRaw: rwPrefRaw, PREF_KEY: RW_PREF_KEY, STRIP_MS: RW_STRIP_MS, MERGE_MS: RW_MERGE_MS,
+    TITLES: RW_TITLES, short: rwShort }; // 12-24 結果の帯（本人「2」）
   /* ===== 12-24 画面の質感と結果の窓 ここまで ===== */
   /* ===== 12-24 案E・B 強さで見た目が変わる・章と墓碑 ここから =====
    * 案E：階級（character.rank.stage。0〜9＝見習い〜伝説。サーバーの playerRank＝一番高い技能の段階）を5つの縁にまとめる（★仮：2段階で1つ）。

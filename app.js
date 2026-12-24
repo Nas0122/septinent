@@ -300,7 +300,7 @@
     showOnly(view);
     ebChapTrack(); // 12-24 案B：人生の区切り
     fxEdgeRender(view === 'home' ? state.open : null); // 12-24 案D：状態のふち
-    if (view !== 'home' && rw && rw.cur) { rw.queue = []; rwClose(); } // 12-24 案A：ホームを離れたら結果の窓は閉じる
+    if (view !== 'home' && rw && rw.cur) rwClose(); // 12-24 結果の帯（本人「2」）：ホームを離れたら帯は消す
     if (view === 'error') $('error-text').textContent = state.openError || '';
     if (view === 'create') renderCreate();
     if (view === 'nextLife') renderNextLife();
@@ -1098,8 +1098,9 @@
   if (document.readyState === 'complete') decoAfterPaint(); else window.addEventListener('load', decoAfterPaint);
   /* ===== 12-24 画面の質感と結果の窓（案D・A）ここから =====
    * 案D：#fx-veil（紙の目と端の暗さ。押せない）と #fx-edge（体調が悪い・手配中・戦争中のふちの赤。決まりは W.fx.edge）。
-   * 案A：#result（結果の窓）。修行・依頼・塔・戦い・決闘・職業の昇格・階級・姿のあと。どこを押してもすぐ閉じる。
-   *   同じ種類の2回目からは短い版（小さく・1.2秒で閉じる・数え上げなし）。その他の「結果の窓を出す」で切ると今までのお知らせだけ。
+   * 案A → 12-24 結果の帯（本人「2」）：#result は上の帯（名前・銀貨・戦力）と戦争などの細い帯のすぐ下に出る細い帯1本。
+   *   修行・依頼・塔・狩り・主・腕試し・決闘・職業の昇格・階級・姿のあと、1回目から数字だけを1行で。押せない（pointer-events: none）・約2.2秒で消える・
+   *   次の結果が来たらすぐ入れ替え（たまらない・重ならない）。その他の「結果の帯を出す」で切ると今までのお知らせだけ。
    *   中身の決まりは W.rw（logic.js）。見た目は style.css の「12-24 画面の質感と結果の窓」。サーバーの呼び出しとゲームの決まりは変えない
    */
   // 新しい飾りの絵があれば #root にクラスを付ける。紙の目はまとめ絵から1枚を切り出してくり返す（できないときは CSS の代わりの見た目のまま）
@@ -1135,8 +1136,8 @@
     x.className = 'fx-edge' + (f.on ? ' ' + f.cls : '');
     x.hidden = !f.on;
   }
-  // ---- 案A：結果の窓 ----
-  var rw = { seen: {}, queue: [], cur: null, timer: null, on: null };
+  // ---- 案A：結果の帯（12-24 結果の帯（本人「2」）） ----
+  var rw = { cur: null, timer: null, on: null };
   function rwPrefs() { return window.SeptinentPrefs || null; }
   function rwOn() {
     if (rw.on === null) { var p = rwPrefs(); rw.on = W.rw.prefOn(p ? p.get(W.rw.PREF_KEY) : null); }
@@ -1145,92 +1146,84 @@
   function rwSetOn(on) {
     rw.on = !!on;
     var p = rwPrefs(); if (p) p.set(W.rw.PREF_KEY, W.rw.prefRaw(rw.on));
-    if (!rw.on) { rw.queue = []; rwClose(); }
+    if (!rw.on) rwClose();
   }
-  // 窓を出せたら true（出さないときは呼んだ側が今までのお知らせを出す）
+  // 帯を出せたら true（出さないときは呼んだ側が今までのお知らせを出す）。次の結果はすぐ入れ替える（たまらない）
   function rwShow(win) {
     if (!win || !W.rw || !$('result') || W.decideView(state) !== 'home') return false;
-    var mode = W.rw.mode(rw.seen, win.kind, rwOn());
-    if (mode === 'off') return false;
-    rw.seen = W.rw.seen(rw.seen, win.kind);
-    rw.queue.push({ win: win, mode: mode });
-    if (!rw.cur) rwNext();
+    if (W.rw.mode(win.kind, rwOn()) === 'off') return false;
+    var s = W.rw.strip(win);
+    if (!s) return false;
+    var now = Date.now();
+    if (rw.cur && now - rw.cur.at < W.rw.MERGE_MS) s = W.rw.merge(rw.cur.strip, s); // 階級・姿と行動の結果は1本に
+    rw.cur = { strip: s, at: now };
+    rwBuild(s);
     return true;
   }
   function resultOr(win, text, kind) { if (!rwShow(win) && text) toast(text, kind); }
-  function rwNext() {
-    var it = rw.queue.shift();
-    rw.cur = it || null;
-    if (!it) return;
-    rwBuild(it.win, it.mode);
-  }
   function rwClose() {
     var x = $('result');
     if (rw.timer) { clearTimeout(rw.timer); rw.timer = null; }
     rw.cur = null;
     if (x) { clear(x); x.hidden = true; x.className = 'rw'; }
-    if (rw.queue.length) rwNext();
   }
-  function rwBuild(win, mode) {
-    var x = $('result'), full = mode === 'full';
+  // 帯の場所：上の帯（と戦争・正体の細い帯 #hud-strip）のすぐ下。測れないときは CSS の値（50px＋上の安全な余白）
+  function rwPlace(x) {
+    var home = $('view-home'), b = 0;
+    [home ? home.querySelector('.hud') : null, $('hud-strip')].forEach(function (e) {
+      if (!e || e.hidden || !e.getBoundingClientRect) return;
+      var r = e.getBoundingClientRect();
+      if (r.height > 0 && r.bottom > b) b = r.bottom;
+    });
+    x.style.top = b > 0 ? Math.round(b) + 'px' : '';
+  }
+  function rwBuild(s) {
+    var x = $('result');
+    if (rw.timer) { clearTimeout(rw.timer); rw.timer = null; }
     clear(x);
-    x.className = 'rw rw-' + mode + ' rw-' + win.tone + ' rw-k-' + win.kind;
-    x.setAttribute('role', 'dialog');
-    x.setAttribute('aria-modal', 'false');
-    x.setAttribute('aria-labelledby', 'rw-title');
-    var panel = el('div', 'rw-panel');
-    panel.appendChild(el('div', 'rw-ink')).setAttribute('aria-hidden', 'true');
-    var crest = el('div', 'rw-crest rw-c-' + win.crest);
+    x.className = 'rw rw-strip rw-' + s.tone + ' rw-k-' + s.kind;
+    x.setAttribute('aria-label', s.aria);
+    rwPlace(x);
+    var bar = el('div', 'rw-bar'); // 毎回作り直す（出てくる動きが最初からになる）
+    var crest = el('span', 'rw-crest rw-c-' + s.crest);
     crest.setAttribute('aria-hidden', 'true');
-    crest.appendChild(el('span', 'rw-glyph', win.glyph));
-    panel.appendChild(crest);
-    var t = el('p', 'rw-title', win.title); t.id = 'rw-title';
-    panel.appendChild(t);
-    if (win.line) panel.appendChild(el('p', 'rw-line', win.line));
-    if (win.gains.length) {
-      var gl = el('ul', 'rw-gains');
-      win.gains.forEach(function (g) {
-        var li = el('li', 'rw-gain rw-g-' + g.id);
-        li.appendChild(el('span', 'rw-gl', g.label));
-        var v = el('span', 'rw-gv ' + (g.up ? 'up' : 'down'), g.text);
-        li.appendChild(v);
-        gl.appendChild(li);
-        if (full) rwCount(v, g);
+    crest.appendChild(el('span', 'rw-glyph', s.glyph));
+    bar.appendChild(crest);
+    if (s.lead) bar.appendChild(el('span', 'rw-lead', s.lead));
+    if (s.parts.length) {
+      var ps = el('span', 'rw-parts');
+      s.parts.forEach(function (p, i) {
+        if (i) ps.appendChild(el('span', 'rw-sep', '・'));
+        var it = el('span', 'rw-gain rw-g-' + p.id);
+        if (p.label) it.appendChild(el('span', 'rw-gl', p.label));
+        var v = el('span', 'rw-gv ' + (p.up ? 'up' : 'down'), p.text);
+        it.appendChild(v);
+        ps.appendChild(it);
+        rwCount(v, p);
       });
-      panel.appendChild(gl);
-      if (full && win.gains.some(function (g) { return g.id === 'silver' && g.up; })) panel.appendChild(el('div', 'rw-coins')).setAttribute('aria-hidden', 'true');
+      bar.appendChild(ps);
     }
-    if (win.items.length) panel.appendChild(el('p', 'rw-items', '手に入れた：' + win.items.join('・')));
-    if (full && (win.tone === 'great' || win.tone === 'good') && !visRM) {
-      var sp = el('div', 'rw-sparks'); sp.setAttribute('aria-hidden', 'true');
-      for (var i = 0; i < (win.tone === 'great' ? 10 : 5); i++) sp.appendChild(el('i', 'vis-spark s' + i));
-      panel.appendChild(sp);
-    }
-    if (full) panel.appendChild(el('p', 'rw-hint', '押すと閉じる'));
-    x.appendChild(panel);
+    if (s.coin) bar.appendChild(el('span', 'rw-coin')).setAttribute('aria-hidden', 'true');
+    x.appendChild(bar);
     x.hidden = false;
-    if (!full) rw.timer = setTimeout(rwClose, W.rw.SHORT_MS);
+    rw.timer = setTimeout(rwClose, W.rw.STRIP_MS);
   }
-  // 0 から増えた分まで数え上げる（帯の数の動きと同じ W.vis.tween。動きを減らす設定のときは最後の数だけ）
+  // 0 から増えた分まで短く数え上げる（帯の数の動きと同じ W.vis.tween。動きを減らす設定のときは最後の数だけ）
   function rwCount(v, g) {
     if (!V || !visRaf || visRM || typeof g.value !== 'number') return;
-    var t0 = null, delay = 260, fin = g.text;
-    v.textContent = W.fmtSigned(0, g.digits);
+    var t0 = null, delay = 120, fin = g.text;
+    var f = function (x) { var s = W.fmtSigned(x, g.digits); return s.charAt(0) === '±' ? (g.up ? '+0' : '−0') : s; }; // 数え始めも増減の向きを見せる（±0 にしない）
+    v.textContent = f(0);
     var step = function (ts) {
-      if (!v.isConnected) return;
+      if (!v.isConnected) return; // 次の結果で入れ替わったら止める
       if (t0 === null) t0 = ts + delay;
-      var k = Math.max(0, Math.min(1, (ts - t0) / 700));
-      v.textContent = k >= 1 ? fin : W.fmtSigned(V.tween(0, g.value, k), g.digits);
+      var k = Math.max(0, Math.min(1, (ts - t0) / 500));
+      v.textContent = k >= 1 ? fin : f(V.tween(0, g.value, k));
       if (k < 1) visRaf(step);
     };
     visRaf(step);
   }
-  (function () {
-    var x = $('result');
-    if (!x) return;
-    x.addEventListener('click', function (e) { e.preventDefault(); e.stopPropagation(); rwClose(); });
-    document.addEventListener('keydown', function (e) { if (rw.cur && (e.key === 'Escape' || e.key === 'Esc')) rwClose(); });
-  })();
+  document.addEventListener('keydown', function (e) { if (rw.cur && (e.key === 'Escape' || e.key === 'Esc')) rwClose(); });
   /* ===== 12-24 画面の質感と結果の窓 ここまで ===== */
   /* ===== 12-24 案E・B 強さで見た目が変わる・章と墓碑 ここから =====
    * 案E：帯の左に丸い顔（自分の種族・性別・年齢の立ち絵）。縁は階級の5段（W.tier）。段が上がると判子を押すように光る。表紙の階級・称号の札も段の色。
@@ -2254,9 +2247,10 @@
       if (W.hasStage3(o)) row(g, { ic: rowcIc('more.chronicle', rc), label: '世界の年代記', onClick: function () { go('chronicle'); } });
     }
     row(g, { ic: rowcIc('more.blocks', rc), label: 'ブロックした人', value: state.c.blocks ? state.c.blocks.length + '人' : '', onClick: function () { go('blocks'); } });
-    // 12-24 案A：結果の窓を出す・出さない（端末に残す。切ると今までどおり上のお知らせだけ）
-    row(g, { ic: rowcIc('more.resultWindow', rc), label: '結果の窓を出す', value: rwOn() ? '出す' : '出さない', onClick: function () {
-      rwSetOn(!rwOn()); renderScroll(); toast(rwOn() ? '行動のあとに結果の窓を出します' : '結果の窓を出さず、上のお知らせだけにします');
+    // 12-24 結果の帯（本人「2」）：結果の帯を出す・出さない（端末に残す。切ると今までどおり上のお知らせだけ）
+    row(g, { ic: rowcIc('more.resultWindow', rc), label: '結果の帯を出す', sub: '行動のあと、上に細い帯で数字だけ。出さないと今までのお知らせ',
+      value: rwOn() ? '出す' : '出さない', onClick: function () {
+      rwSetOn(!rwOn()); renderScroll(); toast(rwOn() ? '行動のあと、上の細い帯に結果を出します' : '結果の帯を出さず、今までのお知らせにします');
     } });
     row(g, { label: 'ログアウト', danger: true, chevron: false, onClick: logout });
   }
