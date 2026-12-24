@@ -98,3 +98,17 @@
 @keyframes feel-tile { from { opacity: 0; transform: translate3d(0, 18px, 0) scale(.96); } to { opacity: 1; transform: none; } }
 @keyframes feel-breathe { from { transform: translate3d(0, 0, 0); } to { transform: translate3d(0, -6px, 0); } }
 @keyframes feel-turn { 0% { transform: rotate(45deg); } 50% { transform: rotate(225deg); } 100% { transform: rotate(405deg); } }
+
+/* ---- 12-24 下のタブを読みやすく（本人「下のタブが薄くて見づらい」） ----
+ * 原因：① 画面全体に重ねた紙の目（.fx-veil）が明るい膜としてタブにもかかり、黒い地が灰色に浮いて字が沈む ② 選んでいない絵が 55% の薄さ ③ 後ろのバラの飾りが濃い。
+ * 直し：紙の目と赤いふちはタブの手前で止める（下から出る窓とチャットのときは今までどおり全体）。字と絵を明るく、飾りは暗く、選んでいるタブは赤い札にする。 */
+#view-home:not([hidden]) ~ .fx-veil, #view-home:not([hidden]) ~ .fx-edge { bottom: calc(57px + max(14px, env(safe-area-inset-bottom))); }
+#sheet:not([hidden]) ~ .fx-veil, #chat:not([hidden]) ~ .fx-veil, #sheet:not([hidden]) ~ .fx-edge, #chat:not([hidden]) ~ .fx-edge { bottom: 0; }
+#view-home .tabs { background: #0e0b09; border-top: 1px solid rgba(226,199,154,.45); }
+.deco #view-home .tabs { background: linear-gradient(rgba(14,11,9,.86), rgba(14,11,9,.86)), var(--d-ui) var(--dk-tab_band-p) / var(--dk-tab_band-s) no-repeat, #0e0b09; }
+#view-home .tab { color: #ecdfc9; font-weight: 700; text-shadow: 0 1px 2px #000; }
+#view-home .tab .ic { opacity: 1; filter: brightness(1.35); }
+#view-home .tab.on { color: #fff; background: linear-gradient(#9b2740, #64162a); box-shadow: inset 0 2px 0 #f0d3a0; }
+#view-home .tab.on .ic { filter: brightness(1.5); }
+#view-home .tab.on::before, .deco #view-home .tab.on::after { display: none; }
+@media (min-width: 361px) { #view-home .tab { font-size: 13px; letter-spacing: .06em; } }
