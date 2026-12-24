@@ -455,7 +455,7 @@ button.li:active { background: rgba(239,228,211,.05); }
 .cover-line { margin: 4px 0 0; font-size: 13px; color: var(--soft); }
 .cover-meta { margin: 6px 0 0; font-family: var(--serif); font-size: 12px; letter-spacing: .15em; color: var(--gold); }
 /* 数字の列 */
-.home-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0; margin: 10px 12px 4px; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.home-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0; margin: 10px 12px 4px; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
 .home-stat { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 8px 0; }
 .home-stat + .home-stat { border-left: 1px solid var(--line); }
 .home-stat .ic { width: 22px; height: 22px; }
@@ -540,6 +540,7 @@ button.li:active { background: rgba(239,228,211,.05); }
 .boss-hero.away { filter: grayscale(.7) brightness(.8); }
 /* 作戦の逃げる線・店の種類（折り返す小さなボタン） */
 .flee-seg, .shop-seg { flex-wrap: wrap; }
+.batch-seg .pick-segb { font-size: 14px; letter-spacing: .05em; } /* 12-24 1回・まとめて10回 */
 .flee-seg .pick-segb { flex: 0 0 calc(20% - 7px); min-height: 40px; font-size: 14px; letter-spacing: .05em; }
 .shop-seg .pick-segb { font-size: 14px; letter-spacing: .15em; }
 /* 装備の1行：左に品質の数字の札 */

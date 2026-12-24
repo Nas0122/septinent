@@ -516,6 +516,19 @@
     return { points: Math.min(max, p), max: max };
   }
 
+  /* ---------- 12-24 スタミナなし：まとめて10回・世界を動かせる回数 ---------- */
+  // 修行・依頼の回数の選び方。古いサーバー（actionBatchMax がない）には1回だけ
+  function batchOptions(status) {
+    var m = status && typeof status.actionBatchMax === 'number' ? Math.floor(status.actionBatchMax) : 1;
+    return m > 1 ? [{ n: 1, label: '1回' }, { n: m, label: 'まとめて' + m + '回' }] : [{ n: 1, label: '1回' }];
+  }
+  // 今日、世界（情勢・魔王軍の勢力・塔の点）を動かせる回数を使い切ったときの一言。まだ残っていれば null
+  function worldShareText(open) {
+    var w = open && open.status && open.status.worldShare;
+    if (!w || !(w.max > 0) || !(w.used >= w.max)) return null;
+    return '今日は世界情勢・塔の点を動かせる回数（' + w.max + '回）を使い切りました。能力の伸びと報酬はそのままです。明日の0時に戻ります。';
+  }
+
   /* ---------- 保留中の選択（成人の儀＋ログイン中に出た選択肢） ---------- */
   function pendingItems(open, nowMs) {
     var out = [], ch = open && open.character, st = open && open.status;
@@ -601,6 +614,12 @@
     return out;
   }
   // spend_action の返事の result.action → 1行の文
+  // まとめてした回数：「×10」、途中で止まったら「×4（10回のうち）」。1回なら空
+  function batchText(res) {
+    var a = res && res.asked, c = res && res.count;
+    if (!(a > 1)) return '';
+    return '×' + c + (c < a ? '（' + a + '回のうち）' : '');
+  }
   function actionResultText(E, res) {
     if (!res) return '';
     var parts = [];
@@ -617,14 +636,16 @@
       if (t.fled) parts.push((t.fledFloor || t.to + 1) + '階で逃げ帰った（瀕死にはならない）');
       if (t.reachedTop) parts.push('最上階に着いた');
     });
-    (res.hunts || []).forEach(function (h) {
+    var hs = res.hunts || [];
+    if (hs.length > 2) parts.push('戦い' + hs.length + '回（勝ち' + hs.filter(function (h) { return h.outcome === 'won' || h.outcome === 'foe_fled'; }).length + '）'); // まとめてしたとき
+    else hs.forEach(function (h) {
       var b = battleResultLines('hunt', h, E);
       if (b) parts.push(b.foe + 'と戦い' + b.outcomeText);
     });
     if (res.defeated && !res.tower && !res.hunts) parts.push('戦いに敗れた');
     if (res.died) parts.push('亡くなった');
     if (res.items) parts.push('成長の秘薬を手に入れた');
-    return policyName(E, res.policy) + '：' + (parts.length ? parts.join('、') : '目に見える変化はなかった');
+    return policyName(E, res.policy) + batchText(res) + '：' + (parts.length ? parts.join('、') : '目に見える変化はなかった');
   }
   var TOWER_BLOCKED = {
     dead: '亡くなっています', sleeping: '眠っているあいだは登れません',
@@ -1185,8 +1206,8 @@
     var pm = typeof t.payoutMult === 'number' && isFinite(t.payoutMult) ? t.payoutMult : 1;
     var full = pm >= 0.995;
     return { label: contName(E, t.continent) + 'の金庫', value: '銀貨 ' + fmtShort(t.balance), valueFull: '銀貨 ' + fmtInt(t.balance), balance: t.balance, payoutMult: pm, low: !full,
-      multText: full ? '報酬は満額' : '報酬は' + Math.round(pm * 100) + '%に減っています',
-      text: contName(E, t.continent) + 'の金庫 銀貨' + fmtShort(t.balance) + '・' + (full ? '報酬は満額' : '報酬' + Math.round(pm * 100) + '%') };
+      multText: full ? '報酬は満額' : '騎士団・魔王軍・裏の依頼の報酬は' + Math.round(pm * 100) + '%に減っています', // 12-24 本人「3B」
+      text: contName(E, t.continent) + 'の金庫 銀貨' + fmtShort(t.balance) + '・' + (full ? '報酬は満額' : '騎士団などの依頼の報酬' + Math.round(pm * 100) + '%') };
   }
   function starterView(open) {
     var s = open && open.starter;
@@ -1659,11 +1680,10 @@
     if (!r || typeof r !== 'object') return null;
     var c = typeof r.winChance === 'number' && isFinite(r.winChance) ? Math.max(0, Math.min(1, r.winChance)) : null;
     var share = typeof r.silverShare === 'number' && isFinite(r.silverShare) ? r.silverShare : 0.05;
-    var apc = typeof r.actionPointCost === 'number' ? r.actionPointCost : 1;
     var allowed = r.itemStakeAllowed === true;
     return { opponent: r.opponent ? String(r.opponent) : (r.opponentName ? String(r.opponentName) : '相手'), percent: c === null ? null : Math.round(c * 100),
       percentText: c === null ? '—' : Math.round(c * 100) + '%', risky: c !== null && c < 0.5,
-      lines: ['勝つと相手の持ち金の最大' + Math.round(share * 100) + '%（見込みが高いほど少ない）', DUEL_NOTES.noDeath, '行動力' + apc],
+      lines: ['勝つと相手の持ち金の最大' + Math.round(share * 100) + '%（見込みが高いほど少ない）', DUEL_NOTES.noDeath],
       itemStakeAllowed: allowed, stakeOffText: allowed ? null : DUEL_NOTES.stakeOff, stakeNote: DUEL_NOTES.stake };
   }
   // 決闘の結果（result.duel）→ 戦いのカードの形（battleCard と同じ）＋まとめ
@@ -2490,7 +2510,8 @@
   }
   function craftConfirmText(v) {
     if (!v) return '';
-    return [v.feeText ? v.feeText : null, v.useLines.length ? '素材 ' + v.useLines.join('・') : null, '行動力1'].filter(Boolean).join('・') + 'を使います。' +
+    var use = [v.feeText ? v.feeText : null, v.useLines.length ? '素材 ' + v.useLines.join('・') : null].filter(Boolean).join('・');
+    return (use ? use + 'を使います。' : '') +
       (v.expectedText ? v.expectedText + 'の見込み（少し上下します）。' : '');
   }
   function craftDoneText(r) {
@@ -2855,7 +2876,7 @@
   }
   function shadyConfirmText(job, lv) {
     return '「' + job.name + '」（段' + lv.level + '）を受けます。成功の見込み ' + job.successText + '。成功すると銀貨' + fmtInt(lv.silver) + '。受けると懸賞金が' + fmtInt(lv.bounty) +
-      '上がります。行動力1を使います。騎士団の人は追い出されることがあります。';
+      '上がります。騎士団の人は追い出されることがあります。';
   }
   function shadyDoneText(r) {
     if (!r) return '';
@@ -2887,7 +2908,7 @@
       todayLeft: typeof r.todayLeft === 'number' ? r.todayLeft : null, apCost: typeof r.actionPointCost === 'number' ? r.actionPointCost : 1 };
   }
   function huntConfirmText(pv) {
-    return pv.opponent + 'を捕まえに行きます。勝つ見込み ' + pv.percentText + '。行動力' + pv.apCost + 'を使います。' +
+    return pv.opponent + 'を捕まえに行きます。勝つ見込み ' + pv.percentText + '。' +
       (pv.exposedDemon ? '正体が知られた魔王軍なので、倒すと相手は必ず死にます。' : '勝つと懸賞金' + pv.bountyText + 'を受け取ります。') + '負けると瀕死になります。';
   }
   // 戦いのカード（app の battleCard と同じ形）
@@ -2927,7 +2948,7 @@
       todayLeft: typeof r.todayLeft === 'number' ? r.todayLeft : null, apCost: typeof r.actionPointCost === 'number' ? r.actionPointCost : 1 };
   }
   function raidConfirmText(pv) {
-    return pv.opponent + 'を' + pv.asText + '襲います。勝つ見込み ' + pv.percentText + '。' + pv.guardsText + '。行動力' + pv.apCost + 'を使います。' +
+    return pv.opponent + 'を' + pv.asText + '襲います。勝つ見込み ' + pv.percentText + '。' + pv.guardsText + '。' +
       (pv.as === 'demon' ? '魔王軍として襲うと、正体が知られることがあります。' : '懸賞金が上がります。');
   }
   function raidResultCard(r) {
@@ -2990,7 +3011,7 @@
   }
   function seizeConfirmText(v) {
     return v.guildName + 'に挑みます。' + (v.guardsCount ? '持ち主の護衛' + v.guardsCount + '人と戦ってから、' : '') + v.ownerText + 'と戦います。勝つ見込み ' + v.percentText +
-      '。勝つと長になります。行動力' + v.apCost + 'を使います。死にません。';
+      '。勝つと長になります。死にません。';
   }
   function seizeResultCard(s) {
     if (!s || typeof s !== 'object') return null;
@@ -3075,7 +3096,7 @@
   }
   function totalWarConfirmText(pv) {
     return pv.guildName + 'に総力戦を挑みます。守る' + pv.lineup.length + '人と続けて戦います。勝ち抜く見込み ' + pv.percentText + '。挑むと正体が知られ、すべてのギルドの敵になります。' +
-      '負けると必ず死にます。行動力' + pv.apCost + 'を使います。' + (pv.warning ? '（' + pv.warning.replace(/。$/, '') + '）' : '');
+      '負けると必ず死にます。' + (pv.warning ? '（' + pv.warning.replace(/。$/, '') + '）' : '');
   }
   function boutLines(bouts, winnerSide) {
     return (Array.isArray(bouts) ? bouts : []).map(function (b) {
@@ -4028,7 +4049,8 @@
       if (b) b.loot.filter(rwNotSilver).forEach(function (x) { items.push(x); });
     } else {
       key = res.died ? 'lose' : (res.defeated ? 'bad' : (res.items ? 'great' : 'good'));
-      line = pname + (res.died ? '：亡くなった' : (res.defeated ? '：戦いに敗れた' : (res.items ? '：成長の秘薬を手に入れた' : '')));
+      line = pname + batchText(res) + (res.died ? '：亡くなった' : (res.defeated ? '：戦いに敗れた' : (res.items ? '：成長の秘薬を手に入れた' : '')));
+      if (res.asked > 1) lead = res.count + '回' + (res.died ? 'で亡くなった' : (res.defeated ? 'で戦いに敗れた' : '')); // 12-24 まとめて：合計を1回で出す
     }
     if (res.died && key !== 'lose') key = 'lose';
     return rwMake(kind, key, line, gains, items, lead);
@@ -4439,7 +4461,7 @@
     TABS: TABS, PAGES: PAGES, tabLabel: tabLabel, initialUi: initialUi, uiGoTab: uiGoTab, uiOpen: uiOpen, uiBack: uiBack,
     uiCurrent: uiCurrent, pageTitle: pageTitle, barInfo: barInfo, combatPowerOf: combatPowerOf, hudInfo: hudInfo, hudMarks: hudMarks /* 12-24 帯の印（仮） */, fmtShort: fmtShort, regionView: regionView, seasonText: seasonText, stageLabel: stageLabel,
     seasonName: seasonName, yearText: yearText, towerYear: towerYear, worldCalendar: worldCalendar, calendarText: calendarText, worldLine: worldLine, skillOf: skillOf,
-    liveActionPoints: liveActionPoints, pendingItems: pendingItems, offlineSummary: offlineSummary, logItems: logItems,
+    liveActionPoints: liveActionPoints, batchOptions: batchOptions, worldShareText: worldShareText, pendingItems: pendingItems, offlineSummary: offlineSummary, logItems: logItems,
     actionLists: actionLists, actionResultText: actionResultText, towerView: towerView, policyName: policyName,
     policyToggle: policyToggle, buildPolicy: buildPolicy, policyText: policyText,
     SPOUSE_SEX_LABELS: SPOUSE_SEX_LABELS, ADOPTION_COST: ADOPTION_COST, ADOPTION_HEIR_EXTRA: ADOPTION_HEIR_EXTRA, giftPrice: giftPrice,

@@ -286,7 +286,7 @@
     var iv = CFG.openIntervalMs || W.OPEN_INTERVAL_MS;
     timer = setInterval(function () {
       if (W.shouldRefresh(state.lastOpenMs, Date.now(), iv)) doOpen();
-      else if (W.decideView(state) === 'home') renderBar(); // 行動力は時間で戻る
+      else if (W.decideView(state) === 'home') renderBar();
     }, 30 * 1000);
   }
   function stopTimer() { if (timer) { clearInterval(timer); timer = null; } }
@@ -1523,8 +1523,6 @@
     // 12-23 短く出した数のもとの額（長押し・読み上げ用）
     $('hud-silver').title = hud ? '銀貨 ' + hud.silverFull : '';
     $('hud-power').title = hud ? '戦力 ' + hud.powerFull : '';
-    var ap = W.liveActionPoints(o.status, Date.now());
-    $('bar-ap').textContent = ap ? '行動力 ' + ap.points : '';
     hudMarksRender(o); // 12-24 帯の印（仮）
     ebHudFace(o); // 12-24 案E：帯の丸い顔と強さの縁
   }
@@ -1638,10 +1636,10 @@
   /* ---------- ホーム ---------- */
   function renderHomeRoot(box) {
     var o = state.open, ch = o.character;
-    // 数字の列（銀貨・行動力・保留・記録）
-    var ap = W.liveActionPoints(o.status, Date.now()), pendN = W.pendingItems(o, Date.now()).length;
+    // 数字の列（銀貨・保留・記録）。12-24 スタミナなし：行動力は出さない
+    var pendN = W.pendingItems(o, Date.now()).length;
     var stats = el('div', 'home-stats');
-    [['ic ic-silver', W.fmtInt(ch.money), '銀貨'], ['ic ic-stamina', ap ? String(ap.points) : '—', '行動力'],
+    [['ic ic-silver', W.fmtInt(ch.money), '銀貨'],
      ['ic ic-ui-act', String(pendN), '保留'], ['ic ic-calendar', String((ch.log || []).length), '記録']].forEach(function (x) {
       var s = el('span', 'home-stat');
       s.appendChild(icon(x[0]));
@@ -1795,15 +1793,8 @@
   }
 
   /* ---------- 行動 ---------- */
-  function apNow() { return W.liveActionPoints(state.open.status, Date.now()) || { points: 0, max: 72 }; }
   function renderActRoot(box) {
-    var o = state.open, ch = o.character, ap = apNow(), lists = W.actionLists(E, o.status);
-    var top = padBox(box, 'top-gap');
-    top.appendChild(el('p', 'mut', '行動力 ' + ap.points + '/' + ap.max + '・10分に1回戻る'));
-    var meter = el('div', 'meter'), fill = el('span');
-    fill.style.width = Math.round(100 * ap.points / Math.max(1, ap.max)) + '%';
-    meter.appendChild(fill);
-    top.appendChild(meter);
+    var o = state.open, ch = o.character, lists = W.actionLists(E, o.status);
     // 12-20 戦いタブ：狩り・大陸の主・腕試し・塔・作戦は「戦い」タブへ移した
     var stv = W.starterView(o), rc = rowcCtx(); // 12-24 案C：行の左の絵と札の枠
     sec(box, '行う');
@@ -1837,28 +1828,33 @@
     row(g2, { ic: rowcIc('act.policy', rc), label: '方針', value: W.policyText(E, (o.status && o.status.policy) || ch.policy), onClick: function () { go('policy'); } });
     if (!ch.path) note(box, '成人の儀で志を選ぶと、志ごとの修行・依頼・方針が増えます。');
   }
-  function doSpend(policyId, page) {
-    act('spend_action', { policyId: policyId }, {
+  // count（12-24）：まとめてする回数（修行・依頼だけ。1なら送らない）
+  function doSpend(policyId, page, count) {
+    act('spend_action', count > 1 ? { policyId: policyId, count: count } : { policyId: policyId }, {
       done: function (r) { var t = W.actionResultText(E, r.result && r.result.action); state.c.lastResult[page] = '前回：' + t; resultOr(W.rw.fromAction(E, r.result && r.result.action), t); } // 12-24 案A：結果の窓
     });
   }
+  // 世界を動かせる今日の回数を使い切ったときだけ出す一言（12-24 本人「1B」）
+  function worldNote(box) { var t = W.worldShareText(state.open); if (t) note(box, t); }
   function renderActionList(box, kind, page, verb) {
-    var o = state.open, ap = apNow(), list = W.actionLists(E, o.status)[kind];
-    var hs = sec(box, '1回で行動力1（今 ' + ap.points + '）');
-    hs.insertBefore(icon('ic ic-stamina sec-ic'), hs.firstChild); // 12-24 案C：行動力のアイコン
+    var o = state.open, list = W.actionLists(E, o.status)[kind];
+    // 12-24 スタミナなし：何回でもできる。「1回」「まとめて10回」を選ぶ（選んだ方は覚えておく）
+    var opts = W.batchOptions(o.status), n = opts.some(function (x) { return x.n === state.c.batch; }) ? state.c.batch : 1;
+    sec(box, '何回でもできます');
+    if (opts.length > 1) box.appendChild(segButtons('batch-seg', opts, function (x) { return x.n === n; }, function (x) { state.c.batch = x.n; renderScroll(); }));
     var g = grp(box, 'cardg');
     if (!list.length) row(g, { label: '今の志で選べるものはありません' });
     list.forEach(function (x) {
       // 12-24 案C：左に志の道の絵、説明の前に伸びやすい能力・銀貨のアイコン（わからないものは出さない）
       row(g, { ic: W.rowc ? W.rowc.itemIcon(E, x) : null, fx: W.rowc ? W.rowc.effects(E, x) : null, label: x.name, sub: x.note, tall: true,
-        extra: miniBtn(verb, function () { doSpend(x.id, page); }, true) });
+        extra: miniBtn(verb + (n > 1 ? '×' + n : ''), function () { doSpend(x.id, page, n); }, true) });
     });
     if (state.c.lastResult[page]) note(box, state.c.lastResult[page]);
-    if (ap.points < 1) note(box, '行動力がありません。10分に1回戻ります。');
-    if (kind === 'request') note(box, '戦いありの依頼は、負けると瀕死になることがあります（まれに戦死）。');
+    if (kind === 'request') note(box, '戦いありの依頼は、負けると瀕死になることがあります（まれに戦死）。' + (n > 1 ? 'まとめているときは、そこで止まります。' : ''));
+    if (kind === 'request') worldNote(box);
   }
   function renderTower(box) {
-    var o = state.open, tv = W.towerView(o.status), ap = apNow();
+    var o = state.open, tv = W.towerView(o.status);
     if (!tv) { note(box, '塔の情報がありません。'); return; }
     var head = el('div', 'tower-head');
     if (tv.next) {
@@ -1876,8 +1872,8 @@
     box.appendChild(head);
     var p = padBox(box, 'stack');
     var climb = W.actionLists(E, o.status).tower;
-    var b = btn('挑む（行動力1）', function () { doSpend(climb ? climb.id : 'climb_tower', 'tower'); }, 'pri');
-    b.disabled = state.acting || !tv.canClimb || !tv.next || ap.points < 1;
+    var b = btn('挑む', function () { doSpend(climb ? climb.id : 'climb_tower', 'tower'); }, 'pri');
+    b.disabled = state.acting || !tv.canClimb || !tv.next;
     p.appendChild(b);
     if (tv.blockedText) p.appendChild(el('p', 'mut center', tv.blockedText));
     if (state.c.lastResult.tower) note(box, state.c.lastResult.tower);
@@ -2335,14 +2331,6 @@
   /* ---------- 12-20 段階② バッチ1：戦う（狩り・大陸の主・騎士団の腕試し）・作戦・装備と持ち物・店・始めたばかりの依頼 ----------
    * 値はすべてサーバーの返事（gear・hunt・boss・continentTreasury・starter）。戦いの計算はサーバー。
    */
-  function apLine(box, ap) {
-    var top = padBox(box, 'top-gap');
-    top.appendChild(el('p', 'mut', '行動力 ' + ap.points + '/' + ap.max + '・1回の戦いで1つ使う'));
-    var meter = el('div', 'meter'), fill = el('span');
-    fill.style.width = Math.round(100 * ap.points / Math.max(1, ap.max)) + '%';
-    meter.appendChild(fill);
-    top.appendChild(meter);
-  }
   // 戦いの結果のカード（最後の1回。ページを開き直しても残す）
   function battleCard(box, b) {
     if (!b) return;
@@ -2369,9 +2357,8 @@
   }
 
   function renderHunt(box) {
-    var o = state.open, hv = W.huntView(o), ap = apNow();
+    var o = state.open, hv = W.huntView(o);
     if (!hv) { note(box, '狩りの情報がサーバーの返事にありません。'); return; }
-    apLine(box, ap);
     if (hv.raidText) note(box, '⚠ ' + hv.raidText).className = 'note warn';
     sec(box, '狩り場を選ぶ');
     var sel = state.c.huntArea;
@@ -2406,7 +2393,7 @@
     if (!hv.areas.length) note(box, '狩り場ごとの見込みは、まだサーバーが計算できません。');
     var p = padBox(box, 'stack top-gap');
     var name = sel ? (hv.areas.filter(function (a) { return a.id === sel; })[0] || {}).name : 'おまかせ';
-    var b2 = btn('「' + name + '」で戦う（行動力1）', function () {
+    var b2 = btn('「' + name + '」で戦う', function () {
       act('hunt', sel ? { area: sel } : {}, { done: function (r) {
         var a = r.result && r.result.action, h = a && a.hunts && a.hunts[0];
         var bl = h ? W.battleResultLines('hunt', h, E) : null;
@@ -2414,17 +2401,16 @@
         resultOr(W.rw.fromAction(E, a), bl ? bl.summary : W.actionResultText(E, a)); // 12-24 案A：結果の窓
       } });
     }, 'pri');
-    b2.disabled = state.acting || !hv.canHunt || ap.points < 1;
+    b2.disabled = state.acting || !hv.canHunt;
     p.appendChild(b2);
     if (hv.blockedText) p.appendChild(el('p', 'mut center', hv.blockedText));
-    else if (ap.points < 1) p.appendChild(el('p', 'mut center', '行動力がありません。10分に1回戻ります。'));
     if (state.c.lastBattle.hunt) { sec(box, '前回の戦い'); battleCard(box, state.c.lastBattle.hunt); }
     strategyRow(box);
     note(box, '負けると瀕死になり、まれに戦死します（5%）。逃げる線を決めておくと、危ないときに逃げ帰ります（瀕死にはならず、体調が下がるだけ）。');
   }
 
   function renderBoss(box) {
-    var o = state.open, bv = W.bossView(o, E), ap = apNow(), ch = o.character;
+    var o = state.open, bv = W.bossView(o, E), ch = o.character;
     if (!bv) { note(box, '大陸の主の情報がサーバーの返事にありません。'); return; }
     var hero = el('div', 'place-hero boss-hero' + (bv.present ? '' : ' away'));
     var ca = W.continentArt(bv.continent || ch.continent);
@@ -2437,26 +2423,25 @@
     box.appendChild(hero);
     var hv = W.huntView(o);
     var p = padBox(box, 'stack top-gap');
-    var b = btn('挑む（行動力1）', function () {
+    var b = btn('挑む', function () {
       act('challenge_boss', {}, { done: function (r) {
         var bl = W.battleResultLines('boss', r.result && r.result.boss, E);
         state.c.lastBattle.boss = bl;
         if (bl) resultOr(W.rw.fromBattle(bl, r.result && r.result.boss), bl.summary); // 12-24 案A：結果の窓
       } });
     }, 'pri');
-    b.disabled = state.acting || !bv.present || ap.points < 1 || !!(hv && !hv.canHunt);
+    b.disabled = state.acting || !bv.present || !!(hv && !hv.canHunt);
     p.appendChild(b);
     if (!bv.present) p.appendChild(el('p', 'mut center', '主は倒されて留守です。' + (bv.awayText || '')));
     else if (hv && hv.blockedText) p.appendChild(el('p', 'mut center', hv.blockedText));
-    else if (ap.points < 1) p.appendChild(el('p', 'mut center', '行動力がありません。10分に1回戻ります。'));
     note(box, '負けても戦死しません（瀕死で戻ります）。主は大陸に1体で、だれかが倒すとゲーム3年（現実1日）で戻ります。');
     if (state.c.lastBattle.boss) { sec(box, '前回の戦い'); battleCard(box, state.c.lastBattle.boss); }
     strategyRow(box);
   }
 
   function renderSpar(box) {
-    var o = state.open, ap = apNow(), hv = W.huntView(o);
-    note(box, '騎士団に腕試しを申し込みます。死なない・落とし物なし。1回で行動力1。');
+    var o = state.open, hv = W.huntView(o);
+    note(box, '騎士団に腕試しを申し込みます。死なない・落とし物なし。');
     if (hv && hv.blockedText) note(box, hv.blockedText);
     sec(box, '相手の階級');
     var g = grp(box);
@@ -2468,7 +2453,7 @@
           if (bl) resultOr(W.rw.fromBattle(bl, r.result && r.result.spar), bl.summary); // 12-24 案A：結果の窓
         } });
       }, k.rank === 1);
-      b.disabled = state.acting || ap.points < 1 || !!(hv && !hv.canHunt);
+      b.disabled = state.acting || !!(hv && !hv.canHunt);
       row(g, { label: k.name, sub: '階級' + k.rank, tall: true, extra: b });
     });
     if (state.c.lastBattle.spar) { sec(box, '前回の腕試し'); battleCard(box, state.c.lastBattle.spar); }
@@ -2523,8 +2508,6 @@
         } });
       }, true) });
     });
-    // ⚠ 行動力を使うかどうかは仕様で未定（今のサーバーは使わない）
-    note(box, '行動力は使いません。');
   }
 
   function itemRow(g, it, onClick) {
@@ -2576,7 +2559,7 @@
     info.appendChild(el('p', 'pick-info-l', '◆ 能力アップ ' + (it.bonusText || 'なし')));
     info.appendChild(el('p', 'pick-info-l', '◆ 使う条件 ' + it.reqText));
     info.appendChild(el('p', 'pick-info-l' + (it.weak ? ' bad' : ''), '◆ 効き目 ' + it.effText + (it.weak && it.effBonusText ? '：今は ' + it.effBonusText : '')));
-    info.appendChild(el('p', 'pick-info-l', '◆ 売値 銀貨' + (it.sellValue === null ? '—' : W.fmtInt(it.sellValue)) + '（金庫が少ないと減る）'));
+    info.appendChild(el('p', 'pick-info-l', '◆ 売値 銀貨' + (it.sellValue === null ? '—' : W.fmtInt(it.sellValue)) + ''));
     if (it.makerName) info.appendChild(el('p', 'pick-info-l', '◆ ' + it.makerName + '作'));
     box.appendChild(info);
     var p = padBox(box, 'stack top-gap');
@@ -2590,7 +2573,7 @@
       }));
     }
     p.appendChild(btn('売る（銀貨' + (it.sellValue === null ? '—' : W.fmtInt(it.sellValue)) + '）', function () {
-      confirmSheet('「' + it.name + '」を売る', '銀貨' + (it.sellValue === null ? '—' : W.fmtInt(it.sellValue)) + 'で店に売ります（大陸の金庫が少ないと減ります）。取り消せません。', '売る', function () {
+      confirmSheet('「' + it.name + '」を売る', '銀貨' + (it.sellValue === null ? '—' : W.fmtInt(it.sellValue)) + 'で店に売ります。取り消せません。', '売る', function () {
         act('sell_item', { uid: it.uid }, { done: function (r) {
           var v = r.result && typeof r.result.value === 'number' ? r.result.value : it.sellValue;
           toast('「' + it.name + '」を銀貨' + W.fmtInt(v) + 'で売りました');
@@ -3030,10 +3013,10 @@
   function guildErr(e) { return e instanceof ApiErr ? W.guildErrorMessage(e.code, e.message, e.status) : errText(e); }
 
   function renderBattleRoot(box) {
-    var o = state.open, ch = o.character, ap = apNow(), sm = W.battleSummary(o, Date.now());
+    var o = state.open, ch = o.character, sm = W.battleSummary(o, Date.now());
     var tv = W.towerView(o.status), hv = W.huntView(o), bv = W.bossView(o, E), sv = W.strategyView(o);
     var gv = W.gearView(o, E), scv = W.schoolsView(o, E), pills = W.selfPills(o), dv = W.duelStatusView(o.duel, Date.now());
-    // 上の札（表紙型）：作戦と逃げる線・行動力・今日の決闘・戦えないときの一言
+    // 上の札（表紙型）：作戦と逃げる線・今日の決闘・戦えないときの一言
     var hero = el('div', 'place-hero battle-hero');
     var ca = W.continentArt(ch.continent);
     if (ca) hero.style.backgroundImage = 'linear-gradient(rgba(18,14,12,.1), rgba(18,14,12,.65)), ' + artVar('art/bg_' + ca + '.jpg');
@@ -3043,7 +3026,6 @@
     if (dv && dv.todayText) plate.appendChild(el('p', 'cover-line', '決闘 ' + dv.todayText + '・' + dv.recordText));
     if (sm.warning) plate.appendChild(el('p', 'cover-line warn', sm.warning));
     if (sm.protectedText) plate.appendChild(el('p', 'cover-line warn', sm.protectedText));
-    plate.appendChild(el('p', 'cover-meta', '行動力 ' + ap.points + '/' + ap.max + '・10分に1回戻る'));
     hero.appendChild(plate);
     box.appendChild(hero);
 
@@ -3109,7 +3091,7 @@
     });
   }
   function renderDuel(box) {
-    var o = state.open, c = state.c, ap = apNow();
+    var o = state.open, c = state.c;
     var dv = duelStatusBox(box);
     if (!dv) { note(box, '決闘の情報がサーバーの返事にありません。'); return; }
     sec(box, '挑む相手（名前#番号）');
@@ -3170,9 +3152,9 @@
         note(box, W.fleeText(c.duelOnce.fleeAt) + '。この1回だけです。');
       }
       var p = padBox(box, 'stack top-gap');
-      var b = btn('挑む（行動力1）', function () {
+      var b = btn('挑む', function () {
         var target = c.duelTarget, stake = !!(c.duelStake && pv.itemStakeAllowed), once = c.duelOnce;
-        confirmSheet(pv.opponent + 'に決闘を挑む', '勝つ見込み ' + pv.percentText + '。行動力1を使います。負けても死にません（体調が下がるだけ）。' +
+        confirmSheet(pv.opponent + 'に決闘を挑む', '勝つ見込み ' + pv.percentText + '。負けても死にません（体調が下がるだけ）。' +
           (stake ? 'アイテムを賭けたい（相手も受ける設定のときだけ賭けになります）。' : ''), '挑む', function () {
           var pr = W.duelChallengeParams(target, { itemStake: stake, strategy: once });
           if (!pr.ok) { toast(pr.error, 'error'); return; }
@@ -3187,10 +3169,9 @@
           });
         });
       }, 'pri');
-      b.disabled = state.acting || ap.points < 1 || dv.todayLeft === 0;
+      b.disabled = state.acting || dv.todayLeft === 0;
       p.appendChild(b);
-      if (ap.points < 1) p.appendChild(el('p', 'mut center', '行動力がありません。10分に1回戻ります。'));
-      else if (dv.todayLeft === 0) p.appendChild(el('p', 'mut center', W.DUEL_ERRORS.daily_limit));
+      if (dv.todayLeft === 0) p.appendChild(el('p', 'mut center', W.DUEL_ERRORS.daily_limit));
     } else if (!c.duelTarget) {
       note(box, '相手の名前#番号を入れると、勝つ見込みが出ます。チャットの発言の「…」からも挑めます。同じ大陸にいる人にだけ挑めます。');
     } else if (!c.duelPreviewErr) note(box, '見込みを読んでいます…');
@@ -3945,7 +3926,7 @@
     s3bLoad('craft_plan', W.craftParams(d), 'craftPlan', 'craft');
   }
   function renderCraft(box) {
-    var o = state.open, c = s3c(), cr = W.crafterOf(o), ap = apNow();
+    var o = state.open, c = s3c(), cr = W.crafterOf(o);
     if (!cr) {
       note(box, '物を作れるのは、本業か副業が鍛冶師・防具師・細工師・錬金術師のときです。');
       if (W.hasStage3(o)) { var g0 = grp(box, 'gap'); row(g0, { label: '職業', onClick: function () { go('profs'); } }); }
@@ -3955,7 +3936,7 @@
     if (!mv) { s3bMissing(box, 'mats', 'materials', '素材を読む', 'craft'); return; }
     if (c.matsErr) note(box, c.matsErr).classList.add('warn');
     infoBox(box, cr.profName + (cr.rank ? '（階級' + cr.rank + '）' : '') + '：' + cr.slotName + 'を作る',
-      [mv.repText ? '家の銘 ' + mv.repText : null].concat(mv.repLines).concat(['行動力 ' + ap.points + '/' + ap.max]), 'school-now');
+      [mv.repText ? '家の銘 ' + mv.repText : null].concat(mv.repLines), 'school-now');
     var d = craftDraft(cr);
     sec(box, '作る型');
     box.appendChild(segButtons('craft-seg', W.craftTemplatesFor(cr.slot), function (t) { return t.id === d.templateId; }, function (t) {
@@ -3999,16 +3980,15 @@
       infoBox(box, null, [pv.capText, pv.expectedText, pv.completionText, pv.feeText, pv.elementText, pv.useLines.length ? '素材 ' + pv.useLines.join('・') : null,
         pv.usesBoss ? '主の素材を使います' : null, pv.maxPriceText]);
       var p2 = padBox(box, 'stack');
-      var b = btn('作る（行動力1）', function () {
+      var b = btn('作る', function () {
         confirmSheet('「' + W.templateName(d.templateId) + '」を作る', W.craftConfirmText(pv), '作る', function () {
           s3bDo('craft', W.craftParams(d), 'craft', W.craftDoneText).then(function (r) {
             if (r && onPage('craft')) s3bLoad('materials', {}, 'mats', 'craft').then(function (r2) { if (r2 && onPage('craft')) craftReplan(); });
           });
         });
       }, 'pri');
-      b.disabled = state.acting || ap.points < 1 || (pv.fee !== null && pv.fee > moneyNow());
+      b.disabled = state.acting || (pv.fee !== null && pv.fee > moneyNow());
       p2.appendChild(b);
-      if (ap.points < 1) p2.appendChild(el('p', 'mut center', '行動力がありません。10分に1回戻ります。'));
     }
     sec(box, '素材');
     var g = grp(box);
@@ -4281,9 +4261,6 @@
     if (page === 'tournament') s3cLoad('tournament_status', {}, 'tn', 'tourn');
     if (page === 'tournamentResults') { c.trNum = null; trLoad(arg); }
   }
-  function apShort(box, ap, cost) {
-    if (ap.points < (cost || 1)) note(box, '行動力がありません。10分に1回戻ります。').classList.add('warn');
-  }
   function chanceHead(box, who, pv) {
     var head = el('div', 'tower-head duel-head');
     head.appendChild(el('p', 'mut', '相手'));
@@ -4309,7 +4286,7 @@
     openSheet({ title: title, text: text, options: levels.map(function (lv) { return { label: labelOf(lv), run: function () { run(lv); } }; }) });
   }
   function renderFactions(box) {
-    var o = state.open, c = s3c(), v = W.factionsView(c.fac, o, Date.now()), ap = apNow();
+    var o = state.open, c = s3c(), v = W.factionsView(c.fac, o, Date.now());
     if (!v) { s3cMissing(box, 'fac', 'faction_status', '勢力を読む', 'faction'); return; }
     if (c.facErr) note(box, c.facErr).classList.add('warn');
     if (v.exposedText) note(box, v.exposedText).className = 'note warn s3c-exposed';
@@ -4345,23 +4322,22 @@
     if (v.perkLines.length) infoBox(box, '今の得', v.perkLines);
     if (v.exposeText) note(box, v.exposeText);
     v.requests.forEach(function (rq) {
-      sec(box, rq.factionName + 'の依頼（行動力' + rq.apCost + '）');
-      apShort(box, ap, rq.apCost);
+      sec(box, rq.factionName + 'の依頼');
       var g = grp(box);
       rq.list.forEach(function (x) {
-        row(g, { label: x.name, value: rq.levels.length ? '段1〜' + rq.levels.length : '', disabled: state.acting || ap.points < rq.apCost, onClick: function () {
-          levelSheet(x.name, '段が高いほど報酬が多い（銀貨は大陸の金庫から）。行動力' + rq.apCost + 'を使います。', rq.levels, function (lv) { return '段' + lv.level + '・' + lv.silverText; }, function (lv) {
+        row(g, { label: x.name, value: rq.levels.length ? '段1〜' + rq.levels.length : '', disabled: state.acting, onClick: function () {
+          levelSheet(x.name, '段が高いほど報酬が多い（銀貨は大陸の金庫から。金庫が減ると報酬も減る）。', rq.levels, function (lv) { return '段' + lv.level + '・' + lv.silverText; }, function (lv) {
             s3cDo('faction_request', { factionId: rq.factionId, requestId: x.id, level: lv.level }, 'faction', W.requestDoneText, factionDone).then(function (r) { if (r) facReload(); });
           });
         } });
       });
     });
+    if (v.requests.length || v.shady) worldNote(box);
     if (v.shady) {
-      sec(box, '裏の依頼（行動力' + v.shady.apCost + '・懸賞金が上がる）');
-      apShort(box, ap, v.shady.apCost);
+      sec(box, '裏の依頼（懸賞金が上がる）');
       var gs = grp(box);
       v.shady.jobs.forEach(function (j) {
-        row(gs, { label: j.name, sub: '成功の見込み ' + j.successText, tall: true, disabled: state.acting || ap.points < v.shady.apCost, onClick: function () {
+        row(gs, { label: j.name, sub: '成功の見込み ' + j.successText, tall: true, disabled: state.acting, onClick: function () {
           levelSheet(j.name, '成功の見込み ' + j.successText + '。受けると懸賞金が上がります。', j.levels, function (lv) { return lv.text; }, function (lv) {
             confirmSheet(j.name + '（段' + lv.level + '）を受ける', W.shadyConfirmText(j, lv), '受ける', function () {
               s3cDo('shady_job', { jobId: j.id, level: lv.level }, 'faction', W.shadyDoneText).then(function (r) { if (r) facReload(); });
@@ -4384,7 +4360,7 @@
     s3cLoad('bounty_hunt', W.targetParams(t, { preview: true }), 'huntPv', 'wanted');
   }
   function renderWanted(box) {
-    var o = state.open, c = s3c(), f = o.factions, mv = W.myWantedView(f, c.fac), ap = apNow();
+    var o = state.open, c = s3c(), f = o.factions, mv = W.myWantedView(f, c.fac);
     if (mv) {
       var info = infoBox(box, '自分の手配度：' + mv.name + (mv.dots ? ' ' + mv.dots : ''), ['懸賞金 ' + mv.bountyText, mv.nextText].concat(mv.effects), 'wanted-me' + (mv.level ? ' on' : ''));
       if (mv.exposed) info.appendChild(el('p', 'pick-info-l warn', '◆ 正体が知られた魔王軍：すべてのギルドの敵'));
@@ -4426,18 +4402,17 @@
       sec(box, '捕まえに行く');
       chanceHead(box, pv.opponent, pv);
       infoBox(box, null, ['懸賞金 ' + pv.bountyText, pv.exposedDemon ? '正体が知られた魔王軍：倒すと相手は必ず死にます' : null,
-        pv.todayLeft !== null ? '今日あと' + pv.todayLeft + '回' : null, '行動力' + pv.apCost]);
+        pv.todayLeft !== null ? '今日あと' + pv.todayLeft + '回' : null]);
       var p = padBox(box, 'stack top-gap');
-      var hb = btn('捕まえに行く（行動力' + pv.apCost + '）', function () {
+      var hb = btn('捕まえに行く', function () {
         var t = c.huntFor;
         confirmSheet(pv.opponent + 'を捕まえに行く', W.huntConfirmText(pv), '行く', function () {
           s3cDo('bounty_hunt', W.targetParams(t), 'wanted', function (r) { var h = r.hunt || {}; return (h.opponent || '相手') + '：' + (h.won ? '捕まえた' : '捕まえられなかった'); },
             function (r) { var cc = s3c(); cc.lastHunt = W.huntResultCard(r.hunt); cc.huntPv = null; cc.huntFor = null; }).then(function (r) { if (r) wlReload(); });
         });
       }, 'pri');
-      hb.disabled = state.acting || ap.points < pv.apCost || pv.todayLeft === 0;
+      hb.disabled = state.acting || pv.todayLeft === 0;
       p.appendChild(hb);
-      apShort(box, ap, pv.apCost);
     }
     lastFight(box, 'lastHunt', '前回の捕まえる');
     var gl = grp(box, 'gap');
@@ -4466,7 +4441,7 @@
     s3cLoad('raid', W.targetParams(t, { as: as, preview: true }), 'raidPv', 'raid');
   }
   function renderRaid(box) {
-    var o = state.open, c = s3c(), v = W.raidTargetsView(c.rt, E), ap = apNow(), f = o.factions || {};
+    var o = state.open, c = s3c(), v = W.raidTargetsView(c.rt, E), f = o.factions || {};
     if (!W.canRaidOf(o)) { note(box, '襲えるのは盗賊ギルドか魔王軍の人だけです。'); var g0 = grp(box, 'gap'); row(g0, { label: '勢力', onClick: function () { go('factions'); } }); return; }
     if (!v) { s3cMissing(box, 'rt', 'raid_targets', '襲える相手を読む', 'raid'); return; }
     if (c.rtErr) note(box, c.rtErr).classList.add('warn');
@@ -4479,7 +4454,7 @@
       }));
     }
     var top = padBox(box, 'top-gap');
-    top.appendChild(el('p', 'mut', v.asText + '・今日あと' + (v.todayLeft === null ? '—' : v.todayLeft) + '回・行動力 ' + ap.points));
+    top.appendChild(el('p', 'mut', v.asText + '・今日あと' + (v.todayLeft === null ? '—' : v.todayLeft) + '回'));
     sec(box, '同じ大陸の人');
     var g = grp(box);
     if (!v.rows.length) row(g, { label: '今は襲える人がいません' });
@@ -4496,18 +4471,17 @@
     if (pv && c.raidFor) {
       sec(box, '襲う');
       chanceHead(box, pv.opponent, pv);
-      infoBox(box, null, [pv.asText, pv.guardsText, pv.todayLeft !== null ? '今日あと' + pv.todayLeft + '回' : null, '行動力' + pv.apCost]);
+      infoBox(box, null, [pv.asText, pv.guardsText, pv.todayLeft !== null ? '今日あと' + pv.todayLeft + '回' : null]);
       var p = padBox(box, 'stack top-gap');
-      var rb = btn('襲う（行動力' + pv.apCost + '）', function () {
+      var rb = btn('襲う', function () {
         var t = c.raidFor, as = pv.as;
         confirmSheet(pv.opponent + 'を襲う', W.raidConfirmText(pv), '襲う', function () {
           s3cDo('raid', W.targetParams(t, { as: as }), 'raid', function (r) { var x = r.raid || {}; return (x.opponent || '相手') + '：' + (x.won ? '襲撃に成功した' : '襲撃は失敗した'); },
             function (r) { var cc = s3c(); cc.lastRaid = W.raidResultCard(r.raid); cc.raidPv = null; cc.raidFor = null; }).then(function (r) { if (r) rtReload(); });
         });
       }, 'pri');
-      rb.disabled = state.acting || ap.points < pv.apCost || pv.todayLeft === 0;
+      rb.disabled = state.acting || pv.todayLeft === 0;
       p.appendChild(rb);
-      apShort(box, ap, pv.apCost);
     }
     lastFight(box, 'lastRaid', '前回の襲撃');
     var gl = grp(box, 'gap');
@@ -4577,24 +4551,23 @@
 
   /* ---- ギルドを奪う ---- */
   function renderSeize(box, gid) {
-    var c = s3c(), v = W.seizeView(c.sc, Date.now()), ap = apNow();
+    var c = s3c(), v = W.seizeView(c.sc, Date.now());
     if (!gid) { note(box, 'ギルドを選んでください（その他 → ギルド）。'); return; }
     if (!v) { s3cMissing(box, 'sc', 'seize_check', '見込みを読む', 'seize', { guildId: gid }); return; }
     if (c.scErr) note(box, c.scErr).classList.add('warn');
     chanceHead(box, v.guildName + '（' + v.ownerText + '）', v);
-    infoBox(box, null, [v.guardsCount ? '持ち主の護衛 ' + v.guardsCount + '人' : '持ち主の護衛はいません'].concat(v.guardLines, [v.budgetText, v.protectedText, '行動力' + v.apCost]));
+    infoBox(box, null, [v.guardsCount ? '持ち主の護衛 ' + v.guardsCount + '人' : '持ち主の護衛はいません'].concat(v.guardLines, [v.budgetText, v.protectedText]));
     if (!v.can) note(box, v.whyText).classList.add('warn');
     var p = padBox(box, 'stack top-gap');
-    var b = btn('挑む（行動力' + v.apCost + '）', function () {
+    var b = btn('挑む', function () {
       confirmSheet(v.guildName + 'に挑む', W.seizeConfirmText(v), '挑む', function () {
         s3cDo('seize', { guildId: gid }, 'seize', function (r) { var s = r.seize || {}; return s.won ? (s.guildName || 'ギルド') + 'の長になりました' : (s.guildName || 'ギルド') + 'を奪えませんでした'; },
           function (r) { var cc = s3c(); cc.lastSeize = W.seizeResultCard(r.seize); state.c.guildList = null; })
           .then(function (r) { if (r && onPage('seize')) s3cLoad('seize_check', { guildId: gid }, 'sc', 'seize'); });
       });
     }, 'pri');
-    b.disabled = state.acting || !v.can || ap.points < v.apCost;
+    b.disabled = state.acting || !v.can;
     p.appendChild(b);
-    apShort(box, ap, v.apCost);
     lastFight(box, 'lastSeize', '前回の挑戦');
     infoBox(box, 'ギルドを奪う決まり', v.notes);
   }
@@ -4602,7 +4575,7 @@
   /* ---- 戦争の様子・総力戦・魔王に挑む ---- */
   function wsReload() { if (onPage('war')) s3cLoad('war_status', {}, 'ws', 'war'); }
   function renderWar(box) {
-    var o = state.open, c = s3c(), v = W.warView(c.ws, o, E, Date.now()), ap = apNow();
+    var o = state.open, c = s3c(), v = W.warView(c.ws, o, E, Date.now());
     if (!v || !c.ws) { s3cMissing(box, 'ws', 'war_status', '戦争の様子を読む', 'war'); return; }
     if (c.wsErr) note(box, c.wsErr).classList.add('warn');
     var info = infoBox(box, v.phaseText + (v.timeText ? '（' + v.timeText + '）' : ''), [v.demonText, v.roleText, v.weakText, v.challengesText], 'war-now ' + v.phase);
@@ -4616,12 +4589,12 @@
     if (!v.canKing && v.kingWhyText) note(box, '魔王に挑む：' + v.kingWhyText);
     if (v.canKing) {
       var pk = padBox(box);
-      var kb = btn('魔王に挑む（行動力' + v.apCost + '）', function () {
-        confirmSheet('魔王に挑む', '決闘で魔王に挑みます。勝つと魔王になります。負けても死にません。行動力' + v.apCost + 'を使います。', '挑む', function () {
+      var kb = btn('魔王に挑む', function () {
+        confirmSheet('魔王に挑む', '決闘で魔王に挑みます。勝つと魔王になります。負けても死にません。', '挑む', function () {
           s3cDo('king_challenge', {}, 'war', function (r) { return r.won ? '魔王に勝ち、新しい魔王になった' : '魔王に挑んだが敗れた'; }, function (r) { s3c().lastKing = W.kingResultCard(r); }).then(function (r) { if (r) wsReload(); });
         });
       }, 'pri');
-      kb.disabled = state.acting || ap.points < v.apCost;
+      kb.disabled = state.acting;
       pk.appendChild(kb);
     }
     if (!v.canGuildKing && v.guildKingWhyText) note(box, 'ギルドで魔王に挑む：' + v.guildKingWhyText);
@@ -4665,7 +4638,7 @@
     infoBox(box, '戦争の決まり', v.notes);
   }
   function renderTotalWar(box, gid) {
-    var c = s3c(), pv = W.totalWarPreviewView(c.twPv), ap = apNow();
+    var c = s3c(), pv = W.totalWarPreviewView(c.twPv);
     if (!gid) { note(box, '戦争の様子からギルドを選んでください。'); return; }
     if (!pv) { s3cMissing(box, 'twPv', 'total_war_challenge', '見込みを読む', 'war', { guildId: gid, preview: true }); lastFight(box, 'lastWar', '前回の総力戦'); return; }
     if (c.twPvErr) note(box, c.twPvErr).classList.add('warn');
@@ -4673,18 +4646,17 @@
     if (pv.warning) note(box, pv.warning).className = 'note warn s3c-exposed';
     var g = grp(box);
     pv.lineup.forEach(function (x) { row(g, { label: x.order + '番目 ' + x.label, value: x.kindText + '・' + x.powerText }); });
-    infoBox(box, null, [pv.multText, '挑むと正体が知られ、すべてのギルドの敵になります', '負けると必ず死にます', '行動力' + pv.apCost]);
+    infoBox(box, null, [pv.multText, '挑むと正体が知られ、すべてのギルドの敵になります', '負けると必ず死にます']);
     var p = padBox(box, 'stack top-gap');
-    var b = btn('総力戦を挑む（行動力' + pv.apCost + '）', function () {
+    var b = btn('総力戦を挑む', function () {
       openSheet({ title: pv.guildName + 'に総力戦を挑む', text: W.totalWarConfirmText(pv), note: '取り消せません。',
         options: [{ label: '挑む', primary: true, run: function () {
           s3cDo('total_war_challenge', { guildId: gid }, 'war', function (r) { var w = r.war || {}; return w.won ? (w.guildName || 'ギルド') + 'を勝ち抜いた' : '総力戦で止められた'; },
             function (r) { var cc = s3c(); cc.lastWar = W.totalWarResultCard(r.war); cc.twPv = null; cc.ws = null; });
         } }] });
     }, 'pri');
-    b.disabled = state.acting || ap.points < pv.apCost;
+    b.disabled = state.acting;
     p.appendChild(b);
-    apShort(box, ap, pv.apCost);
     lastFight(box, 'lastWar', '前回の総力戦');
   }
 
