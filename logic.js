@@ -4459,7 +4459,82 @@
   }
   VIS_API.decoSplit = decoSplit;
   /* ===== 12-24 画面の改善の絵 ここまで ===== */
+  /* ===== 12-24 首都と領地 ここから =====
+   * 値はサーバーの返事（domain_map・domain_detail・domain_declare と、毎回の返事の domains）。domains がない古い返事では何も出さない */
+  PAGES.domains = { tab: 'battle', title: '首都と領地' };
+  PAGES.domain = { tab: 'battle', title: '領地' };
+  PAGES.domainWar = { tab: 'battle', title: '宣戦' };
+  var DOM_TRAIT_MARK = { farm: '穀', mine: '鉱', port: '港', fort: '砦', town: '市', study: '学', shrine: '聖' };
+  var DOM_SIZE = ['', '小', '中', '大'], DOM_TAX = { low: '軽い', normal: 'ふつう', high: '重い' };
+  function domStage(v) { // world-state.js の区切り（10・25・40・60・75・90）と同じ
+    var n = [[90, '天恵'], [75, '豊穣'], [60, '繁栄'], [40, '平穏'], [25, '不穏'], [10, '混乱']];
+    for (var i = 0; i < n.length; i++) if (v >= n[i][0]) return n[i][1];
+    return '荒廃';
+  }
+  function hasDomains(open) { return !!(open && open.domains && typeof open.domains === 'object'); }
+  function domainRowValue(open, nowMs) {
+    var d = open && open.domains; if (!d) return '';
+    var w = (d.wars || [])[0];
+    if (w) return (w.defending ? '攻められている' : '決戦') + ' ' + (w.battleMs > nowMs ? 'あと' + leftOf(w.battleMs, nowMs) : 'まもなく');
+    if (!d.count) return '領主になれる';
+    return d.count + 'か所' + (d.idle ? '・改革できる ' + d.idle : '');
+  }
+  function domOwnerText(o) {
+    if (!o) return '—';
+    if (o.kind === 'vacant') return '空いた領地';
+    if (o.kind === 'npc') return 'NPCの領主';
+    return (o.mine ? 'あなた' : o.name) + '（' + (o.bannerName || '単独') + '）' + (o.asleep ? '・長く留守' : '');
+  }
+  function domCls(o) { return !o ? '' : o.kind !== 'player' ? o.kind : (o.mine ? 'mine' : 'b-' + (o.banner || 'solo')); }
+  function domWarText(w, nowMs) {
+    return (w.attacking ? w.name + 'に宣戦中' : w.defending ? w.name + 'が' + w.attacker + 'に攻められている' : w.attacker + 'が' + w.name + 'に宣戦中') + '・決戦は' + dateTimeText(w.battleMs) + (w.battleMs > nowMs ? '（あと' + leftOf(w.battleMs, nowMs) + '）' : '（まもなく）');
+  }
+  function domainMapView(r, nowMs) {
+    if (!r || !Array.isArray(r.domains)) return null;
+    var by = {}, lines = [], done = {};
+    r.domains.forEach(function (d) { by[d.id] = d; });
+    r.domains.forEach(function (d) {
+      if (d.cap) lines.push({ x1: r.capital.x, y1: r.capital.y, x2: d.x, y2: d.y, cap: true });
+      (d.links || []).forEach(function (x) { var k = d.id < x ? d.id + '|' + x : x + '|' + d.id; if (!done[k] && by[x]) { done[k] = 1; lines.push({ x1: d.x, y1: d.y, x2: by[x].x, y2: by[x].y, mine: !!(d.owner && d.owner.mine && by[x].owner && by[x].owner.mine) }); } });
+    });
+    return { continent: r.continent, here: r.continent === r.here, capital: r.capital, lines: lines,
+      nodes: r.domains.map(function (d) { return { id: d.id, x: d.x, y: d.y, r: [0, 4.2, 5.2, 6.4][d.size] || 4.2, mark: DOM_TRAIT_MARK[d.trait] || '領', name: d.name, cls: domCls(d.owner), war: !!d.war, shield: !!d.protected,
+        label: d.name + '（' + DOM_SIZE[d.size] + '・' + d.traitName + '）・' + domOwnerText(d.owner) }; }),
+      card: function (id) { var d = by[id]; return d ? { id: d.id, title: d.name, pills: ['大きさ ' + DOM_SIZE[d.size], d.traitName], lines: ['領主 ' + domOwnerText(d.owner), '情勢 ' + domStage(d.mood) + '（' + d.mood + '）', d.war ? '戦争の準備中' : d.protected ? '今は守られている' : null].filter(Boolean) } : null; },
+      mine: (r.mine || []).map(function (d) { return { id: d.id, label: d.name, sub: CONTINENT_NAMES[d.continent] + '・情勢 ' + domStage(d.mood) + '・' + (d.job ? '改革中：' + d.job : '改革は空き'), value: '蔵 ' + fmtShort(d.coffer), idle: !d.job }; }), countText: (r.mine || []).length + 'か所', overText: (r.mine || []).length >= (r.overFrom || 3) ? '領地がふえるほど維持費が上がり、' + ((r.overFrom || 3) + 1) + 'つ目からは、すべての領地の情勢が下がりやすくなります。' : null,
+      banners: r.banners, exposed: !!r.exposed, wars: (r.wars || []).map(function (w) { return { id: w.domainId, text: domWarText(w, nowMs), bad: !!w.defending }; }), rest: r.restWar ? '魔王軍との戦争の間は、領地の戦争は休みです。' : null,
+      log: (r.log || []).map(function (x) { return { when: dateTimeText(x.atMs), text: x.text }; }) };
+  }
+  function domainDetailView(r, nowMs) {
+    if (!r || !r.id) return null;
+    var L = r.lord, v = { id: r.id, name: r.name, mine: !!(r.owner && r.owner.mine), sizeText: '大きさ ' + (DOM_SIZE[r.size] || '—'), traitText: r.traitName + '：' + r.traitText, ownerText: domOwnerText(r.owner), mood: r.mood, stage: domStage(r.mood), fortText: '砦 ' + r.fort + '段', continent: r.continent,
+      dev: r.dev || [], neighborText: '隣 ' + (r.neighbors || []).map(function (n) { return n.name; }).join('・'), war: r.war ? domWarText(r.war, nowMs) : null, protectText: r.protectMs ? dateTimeText(r.protectMs) + 'まで攻められない' : null,
+      buy: r.buy, claim: r.claim, declare: r.declare, vacant: r.owner && r.owner.kind === 'vacant', npc: r.owner && r.owner.kind === 'npc', log: (r.log || []).map(function (x) { return { when: dateTimeText(x.atMs), text: x.text }; }), lord: null };
+    if (L) v.lord = { coffer: L.coffer, cofferText: '蔵の銀貨 ' + fmtInt(L.coffer), incomeText: '1年（現実8時間）の上がり ' + fmtInt(L.income) + '・維持費 ' + fmtInt(L.upkeep), driftText: '情勢の動き 1年で ' + (L.drift > 0 ? '+' : '') + L.drift,
+      tax: ['low', 'normal', 'high'].map(function (k) { return { id: k, label: '税 ' + DOM_TAX[k], on: L.tax === k }; }), patrol: !!L.patrol, patrolCost: L.patrolCost, festival: L.festival, jobText: L.job ? '改革中：' + L.job.name + '（' + dateTimeText(L.job.endMs) + 'ごろ終わる）' : null,
+      reforms: L.reforms.map(function (x) { return { key: x.key, label: x.name + ' ' + x.level + '段', can: !L.job && x.cost !== null && L.coffer >= x.cost, sub: x.cost === null ? '一番上の段' : '銀貨' + fmtInt(x.cost) + '・現実 約' + x.years * 8 + '時間', name: x.name, cost: x.cost }; }),
+      army: [{ id: 'units', label: '兵の数 ' + L.army.units + ' / ' + L.army.unitsMax + '隊', cost: L.army.addUnit, to: L.army.units + 1 }, { id: 'rank', label: '兵の強さ ' + L.army.rank + ' / ' + L.army.rankMax, cost: L.army.addRank, to: Math.max(1, L.army.rank) + 1 }, { id: 'fort', label: '砦 ' + L.army.fort + ' / ' + L.army.fortMax + '段', cost: L.army.addFort, to: L.army.fort + 1 }]
+        .map(function (x) { x.can = x.cost !== null && L.coffer >= x.cost; x.sub = x.cost === null ? 'これ以上は上げられない' : x.cost === 0 ? '無料' : '銀貨' + fmtInt(x.cost); return x; }), count: L.count };
+    return v;
+  }
+  var DOM_REFORM_TEXT = { farm: '上がりが増える', trade: '上がりが増え、情勢がよいほど伸びる', learn: 'この大陸で、あなたの修行と依頼の伸びが上がる', order: '情勢が上がりやすくなる', health: '情勢が上がり、兵の維持費が下がる' };
+  var DOM_BANNER_TEXT = { guild: 'ギルドの仲間2人が加勢。上がりの1割をギルドに納める', demon: '攻めが1.1倍で兵が1隊加わる。攻めるたびに正体が知られることがある', bandit: '兵が1隊加わり、勝つと相手の蔵の半分を奪う。情勢が下がりやすい', solo: '上がりは全部自分のもの。加勢はない' };
+  var DOM_NOTES = ['領主になる道は3つ：NPCの領地か空いた領地を買う・功績50で空いた領地の任命を受ける・宣戦して奪う', '宣戦の24時間後に決戦。勝ち抜き戦で、負けても死にません', '広げるときは自分の領地の隣から。港どうしは大陸をこえて攻められます', '領地が増えるほど維持費が上がり、4か所めから情勢が下がりやすくなります', '情勢が10まで下がると反乱で領地を失います', '子孫に移ると領地も引き継ぎ、転生すると売りに出されます'];
+  function domainPreviewView(r) {
+    if (!r || !r.preview) return null;
+    return { chance: chanceText(r.winChance), risky: isRisky(r.winChance), costText: '払う銀貨 ' + fmtInt(r.cost), mineText: '出る順 ' + r.mine.join(' → '), foeText: '相手 ' + (typeof r.foes === 'number' ? r.foes + '人（中身はわからない）' : r.foes.join(' → ')), whenText: '決戦は' + dateTimeText(r.battleMs) + 'のあと' };
+  }
+  function domainAmount(text, max) {
+    var n = Number(String(text || '').replace(/[,，\s]/g, '').replace(/[０-９]/g, function (c) { return String.fromCharCode(c.charCodeAt(0) - 65248); }));
+    if (!isFinite(n) || n <= 0 || n !== Math.floor(n)) return { ok: false, error: '銀貨の額を数字で入れてください' };
+    if (n > max) return { ok: false, error: '銀貨が足りません' };
+    return { ok: true, amount: n };
+  }
+  /* ===== 12-24 首都と領地 ここまで ===== */
   return {
+    // 12-24 首都と領地
+    hasDomains: hasDomains, domainRowValue: domainRowValue, domainMapView: domainMapView, domainDetailView: domainDetailView, domainPreviewView: domainPreviewView, domainAmount: domainAmount, domStage: domStage,
+    DOM_REFORM_TEXT: DOM_REFORM_TEXT, DOM_BANNER_TEXT: DOM_BANNER_TEXT, DOM_NOTES: DOM_NOTES,
     tier: TIER_API, chap: CHAP_API, tomb: TOMB_API, // 12-24 案E・B
     rowc: ROWC_API, // 12-24 案C 一覧を札に
     vis: VIS_API, // 12-24 見た目の強化

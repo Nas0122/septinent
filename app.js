@@ -3104,6 +3104,7 @@
     if (hv) row(g, { ic: rowcIc('battle.spar', rc), label: '騎士団の腕試し', value: '死なない', onClick: function () { go('spar'); } });
     if (tv) row(g, { ic: rowcIc('battle.tower', rc), label: tv.name, value: tv.canClimb ? (tv.next ? '次は' + tv.next + '階・' + tv.percent + '%' : '最上階') : '今は登れない', onClick: function () { go('tower'); } });
     if (W.hasStage3B(o)) row(g, { ic: rowcIc('battle.towerWar', rc), label: '塔の争い', value: W.towerWarRowValue(o, Date.now()), onClick: function () { go('towerWar'); } }); // 12-23 段階③ まとまり②
+    if (W.hasDomains(o)) row(g, { ic: rowcIc('battle.towerWar', rc), label: '首都と領地', value: W.domainRowValue(o, Date.now()), onClick: function () { go('domains'); } }); // 12-24 首都と領地
     if (W.hasStage3C(o) && W.canRaidOf(o)) row(g, { ic: rowcIc('battle.raid', rc), label: '襲撃', value: '同じ大陸の人', onClick: function () { go('raid'); } }); // 12-23 段階③ まとまり③④
     if (W.hasStage3D(o) && o.war) row(g, { ic: rowcIc('battle.war', rc), label: '戦争の様子', value: W.warRowValue(o, Date.now()), onClick: function () { go('war'); } }); // 12-23 段階③ まとまり③④
     if (W.hasStage3D(o) && o.tournament) row(g, { ic: rowcIc('battle.tournament', rc), label: '闘技大会', value: W.tournRowValue(o, Date.now()), onClick: function () { go('tournament'); } }); // 12-23 段階③ まとまり③④
@@ -3598,6 +3599,7 @@
     });
     box.appendChild(grid);
     var g = grp(box, 'gap');
+    if (W.hasDomains(o)) row(g, { label: '首都と領地の地図', value: W.domainRowValue(o, Date.now()), onClick: function () { go('domains'); } }); // 12-24
     row(g, { label: 'この大陸の目標と寄付', onClick: function () { go('worldGoal'); } });
     row(g, { label: '年代記', onClick: function () { go('chronicle'); } });
     row(g, { label: '税と物価', onClick: function () { go('tax'); } });
@@ -4324,6 +4326,9 @@
     if (page === 'guards') s3cLoad('guard_offers', {}, 'go', 'guard');
     if (page === 'seize') { c.sc = null; c.scErr = null; if (arg) s3cLoad('seize_check', { guildId: arg }, 'sc', 'seize'); }
     if (page === 'war') s3cLoad('war_status', {}, 'ws', 'war');
+    if (page === 'domains') { c.dmap = c.dmap || null; domLoadMap(c.dmap && c.dmap.continent); } // 12-24 首都と領地
+    if (page === 'domain' && arg) s3cLoad('domain_detail', { id: arg }, 'dom', 'domain');
+    if (page === 'domainWar' && arg) { c.dpv = null; domPreview(arg); }
     if (page === 'totalWar') { c.twPv = null; c.twPvErr = null; if (arg) s3cLoad('total_war_challenge', { guildId: arg, preview: true }, 'twPv', 'war'); }
     if (page === 'tournament') s3cLoad('tournament_status', {}, 'tn', 'tourn');
     if (page === 'tournamentResults') { c.trNum = null; trLoad(arg); }
@@ -4704,6 +4709,123 @@
     }
     infoBox(box, '戦争の決まり', v.notes);
   }
+  /* ===== 12-24 首都と領地 ここから ===== */
+  function goBack() { state.ui = W.uiBack(state.ui); render(); }
+  function domLoadMap(c) { return s3cLoad('domain_map', c ? { continent: c } : {}, 'dmap', 'domain'); }
+  function domDo(action, params, okText) { return s3cDo(action, params, 'domain', okText, function (r) { if (r.detail) s3c().dom = r.detail; s3c().dmapStale = true; }); }
+  function domSvgCastle(x, y) { return svg('path', { d: 'M' + (x - 6) + ' ' + (y + 5) + 'v-9h2v2h2v-2h1.2v-3.5h1.6v3.5h1.2v2h2v-2h2v9z', class: 'dom-castle' }); }
+  function renderDomains(box) {
+    var c = s3c(), v = W.domainMapView(c.dmap, Date.now());
+    if (!v) { s3cMissing(box, 'dmap', 'domain_map', '領地の地図を読む', 'domain'); return; }
+    if (c.dmapErr) note(box, c.dmapErr).classList.add('warn');
+    if (c.dmapStale && !state.acting) { c.dmapStale = false; setTimeout(function () { if (onPage('domains')) domLoadMap(v.continent); }, 0); } // 領地を変えたあと戻ってきたら読み直す
+    v.wars.forEach(function (w) { var g0 = grp(box, 'gap'); row(g0, { label: w.text, tall: true, cls: w.bad ? 'dom-war bad' : 'dom-war', onClick: function () { go('domain', w.id); } }); });
+    if (v.rest) note(box, v.rest).classList.add('warn');
+    box.appendChild(segEl('dom-conts', Object.keys(W.CONTINENT_NAMES).map(function (id) { return { id: id, label: W.CONTINENT_NAMES[id], on: id === v.continent }; }), function (id) { c.domSel = null; domLoadMap(id); }));
+    var wrap = el('div', 'dom-map');
+    var art = W.continentArt(v.continent);
+    if (art) wrap.style.backgroundImage = 'linear-gradient(rgba(24,18,14,.62), rgba(24,18,14,.72)), ' + artVar('art/bg_' + art + '.jpg');
+    var s = svg('svg', { viewBox: '0 0 100 104', class: 'dom-svg', role: 'group', 'aria-label': W.CONTINENT_NAMES[v.continent] + 'の首都と領地の地図' });
+    v.lines.forEach(function (l) { s.appendChild(svg('line', { x1: l.x1, y1: l.y1, x2: l.x2, y2: l.y2, class: 'dom-road' + (l.cap ? ' cap' : '') + (l.mine ? ' mine' : '') })); });
+    s.appendChild(svg('circle', { cx: v.capital.x, cy: v.capital.y, r: 8.2, class: 'dom-cap' }));
+    s.appendChild(domSvgCastle(v.capital.x, v.capital.y));
+    var ct = svg('text', { x: v.capital.x, y: v.capital.y + 12.4, 'text-anchor': 'middle', class: 'dom-name cap' }); ct.textContent = v.capital.name; s.appendChild(ct);
+    var card = el('div', 'vis-map-card dom-card'), nodes = {};
+    var show = function (id) {
+      c.domSel = id; Object.keys(nodes).forEach(function (k) { nodes[k].classList.toggle('sel', k === id); });
+      clear(card);
+      var k = id && v.card(id), hd = el('div', 'vis-map-card-h');
+      hd.appendChild(el('span', 'vis-map-card-name', k ? k.title : v.capital.name));
+      (k ? k.pills : ['首都']).forEach(function (t) { hd.appendChild(el('span', 'pill', t)); });
+      card.appendChild(hd);
+      (k ? k.lines : [v.capital.guildName + 'の本拠です', '首都は戦争では取れません']).forEach(function (t) { card.appendChild(el('p', 'vis-map-card-l', t)); });
+      var a = el('div', 'vis-map-card-a');
+      a.appendChild(k ? miniBtn('くわしく見る', function () { go('domain', id); }, true) : miniBtn('ギルドを見る', function () { go('guilds'); }));
+      card.appendChild(a);
+    };
+    v.nodes.forEach(function (n) {
+      var g = svg('g', { class: 'dom-node ' + n.cls + (n.war ? ' war' : ''), tabindex: 0, role: 'button', 'aria-label': n.label });
+      g.appendChild(svg('circle', { cx: n.x, cy: n.y, r: 9, class: 'dom-hit' }));
+      if (n.war) g.appendChild(svg('circle', { cx: n.x, cy: n.y, r: n.r + 2.2, class: 'dom-warring' }));
+      g.appendChild(svg('circle', { cx: n.x, cy: n.y, r: n.r, class: 'dom-dot' }));
+      var m = svg('text', { x: n.x, y: n.y + 1.7, 'text-anchor': 'middle', class: 'dom-mark' }); m.textContent = n.mark; g.appendChild(m);
+      var t = svg('text', { x: Math.max(11, Math.min(89, n.x)), y: n.y + n.r + 4.2, 'text-anchor': 'middle', class: 'dom-name' }); t.textContent = n.name; g.appendChild(t);
+      g.addEventListener('click', function () { show(n.id); });
+      g.addEventListener('keydown', function (ev) { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); show(n.id); } });
+      nodes[n.id] = g; s.appendChild(g);
+    });
+    wrap.appendChild(s); box.appendChild(wrap);
+    var lg = el('div', 'dom-legend');
+    [['mine', 'あなた'], ['b-solo', 'ほかの領主'], ['npc', 'NPC'], ['vacant', '空き']].forEach(function (x) { var i = el('span', 'dom-lg'); i.appendChild(el('span', 'dom-lgd ' + x[0])); i.appendChild(document.createTextNode(x[1])); lg.appendChild(i); });
+    box.appendChild(lg); box.appendChild(card);
+    show(c.domSel && v.card(c.domSel) ? c.domSel : null);
+    sec(box, 'あなたの領地 ' + v.countText);
+    if (v.overText) note(box, v.overText); // 数の上限はない
+    if (v.mine.length) { var g1 = grp(box); v.mine.forEach(function (m) { row(g1, { label: m.label, sub: m.sub, tall: true, value: m.value, hot: m.idle, onClick: function () { go('domain', m.id); } }); }); }
+    else note(box, 'まだ領地がありません。地図で領地を選ぶと、領主になる方法が出ます。');
+    if (v.banners) {
+      sec(box, '派閥');
+      var g2 = grp(box);
+      v.banners.forEach(function (b) { row(g2, { label: b.name + (b.on ? '（今）' : ''), sub: W.DOM_BANNER_TEXT[b.id] + (!b.on && !b.ok ? '。' + b.message : ''), tall: true, onClick: b.on || !b.ok ? undefined : function () {
+        confirmSheet('派閥を' + b.name + 'にする', W.DOM_BANNER_TEXT[b.id] + '。変えたあと、現実7日は変えられません。', b.name + 'にする', function () { domDo('domain_banner', { banner: b.id }, function () { return '派閥を' + b.name + 'にした'; }).then(function (r) { if (r) domLoadMap(v.continent); }); });
+      } }); });
+      if (v.exposed) note(box, '魔王軍だと知られています。ギルドの領主は、隣でなくても攻めてきます。').classList.add('warn');
+    }
+    if (v.log.length) { sec(box, 'この大陸の動き'); var g3 = grp(box); v.log.forEach(function (x) { textRow(g3, x.when, x.text); }); }
+    infoBox(box, '領地の決まり', W.DOM_NOTES);
+  }
+  function renderDomain(box, id) {
+    var c = s3c(), v = c.dom && c.dom.id === id ? W.domainDetailView(c.dom, Date.now()) : null;
+    if (!v) { s3cMissing(box, 'dom', 'domain_detail', '領地を読む', 'domain', { id: id }); return; }
+    if (c.domErr) note(box, c.domErr).classList.add('warn');
+    var head = el('div', 'tower-head dom-head');
+    head.appendChild(el('p', 'mut', W.CONTINENT_NAMES[v.continent] + '・' + v.sizeText)); head.appendChild(el('p', 'rank-title', v.name)); head.appendChild(el('p', null, '領主 ' + v.ownerText));
+    box.appendChild(head);
+    var info = infoBox(box, '情勢 ' + v.stage + '（' + v.mood + '）', [v.lord && v.lord.driftText, v.traitText, v.fortText, v.neighborText, v.protectText]);
+    info.insertBefore(meterEl(v.mood / 100, 'wmap-goal'), info.children[1] || null);
+    if (v.war) note(box, v.war).classList.add('warn');
+    var L = v.lord;
+    if (!L) {
+      sec(box, '発展'); var gd = grp(box); v.dev.forEach(function (d) { row(gd, { label: d.name, value: d.level + ' / ' + d.max + '段' }); });
+      sec(box, '領主になる'); var p = padBox(box, 'stack');
+      if (v.vacant) domWay(p, '任命を受ける（功績' + v.claim.merit + '・無料）', v.claim, function () { confirmSheet(v.name + 'の領主になる', '任命は一生に1回です。', '任命を受ける', function () { domDo('domain_claim', { id: v.id }, function () { return v.name + 'の領主になった'; }); }); });
+      if (v.vacant || v.npc) domWay(p, '銀貨' + W.fmtInt(v.buy.price) + 'で買う', v.buy, function () { confirmSheet(v.name + 'を買う', '銀貨' + W.fmtInt(v.buy.price) + 'を払って領主になります。', '買う', function () { domDo('domain_buy', { id: v.id }, function () { return v.name + 'の領主になった'; }); }); });
+      if (!v.vacant) domWay(p, '宣戦する（銀貨' + W.fmtInt(v.declare.fee) + 'から）', v.declare, function () { c.dwar = { n: 0, rank: 1 }; go('domainWar', v.id); });
+    } else {
+      sec(box, '蔵'); var pg = padBox(box); pg.appendChild(el('p', null, L.cofferText)); pg.appendChild(el('p', 'mut', L.incomeText));
+      amountForm(pg, 'dom-amount', '銀貨の額', '蔵に入れる銀貨の額', '蔵に入れる', function (t) { var a = W.domainAmount(t, moneyNow()); if (!a.ok) { toast(a.error, 'error'); return; } domDo('domain_money', { id: v.id, amount: a.amount }, function () { return '銀貨' + W.fmtInt(a.amount) + 'を蔵に入れた'; }); });
+      if (L.coffer >= 1) { var pt = padBox(box); pt.appendChild(btn('蔵の銀貨を全部受け取る', function () { domDo('domain_money', { id: v.id, amount: -L.coffer }, function () { return '銀貨' + W.fmtInt(L.coffer) + 'を受け取った'; }); })); }
+      sec(box, '情勢'); box.appendChild(segEl('dom-tax', L.tax, function (k) { domDo('domain_policy', { id: v.id, tax: k }, function () { return '税を変えた'; }); }));
+      note(box, '税を重くすると上がりは増えますが、情勢が下がります。');
+      var g1 = grp(box);
+      row(g1, { label: '見回り', sub: '情勢が上がりやすくなる。1年に銀貨' + W.fmtInt(L.patrolCost), tall: true, value: L.patrol ? 'している' : 'していない', onClick: function () { domDo('domain_policy', { id: v.id, patrol: !L.patrol }, function () { return L.patrol ? '見回りをやめた' : '見回りを始めた'; }); } });
+      row(g1, { label: '祭りを開く', sub: '情勢 +' + L.festival.mood + '・銀貨' + W.fmtInt(L.festival.cost) + '・ゲーム3年に1回', tall: true, value: !L.festival.ready ? '今年は休み' : '', onClick: L.festival.ready && L.coffer >= L.festival.cost ? function () { domDo('domain_festival', { id: v.id }, function () { return '祭りを開いた'; }); } : undefined });
+      sec(box, '改革'); if (L.jobText) note(box, L.jobText);
+      var g2 = grp(box); L.reforms.forEach(function (x) { row(g2, { label: x.label, sub: W.DOM_REFORM_TEXT[x.key] + '。' + x.sub, tall: true, onClick: x.can ? function () { confirmSheet(x.name + 'の改革', x.sub + 'かかります。改革は一度に1つです。', '始める', function () { domDo('domain_reform', { id: v.id, key: x.key }, function () { return x.name + 'の改革を始めた'; }); }); } : undefined }); });
+      sec(box, '軍事'); var g3 = grp(box); L.army.forEach(function (x) { row(g3, { label: x.label, sub: x.sub, tall: true, onClick: x.can ? function () { var q = { id: v.id }; q[x.id] = x.to; domDo('domain_army', q, function () { return '備えを固めた'; }); } : undefined }); });
+      note(box, '改革・軍事・祭りの銀貨は、領地の蔵から払います。');
+      var pz = padBox(box, 'top-gap'); pz.appendChild(btn('領地を手放す', function () { confirmSheet(v.name + 'を手放す', '蔵の銀貨は受け取れますが、領地は戻りません。', '手放す', function () { s3cDo('domain_giveup', { id: v.id }, 'domain', function () { return v.name + 'を手放した'; }).then(function (r) { if (r) { s3c().dom = null; s3c().dmapStale = true; goBack(); } }); }); }));
+    }
+    if (v.log.length) { sec(box, '記録'); var gl = grp(box); v.log.forEach(function (x) { textRow(gl, x.when, x.text); }); }
+  }
+  function domWay(p, label, st, run) { var b = btn(label, run, st.ok ? 'pri' : ''); if (!st.ok) b.disabled = true; p.appendChild(b); if (!st.ok && st.message) p.appendChild(el('p', 'mut', st.message.replace(/。$/, ''))); }
+  function domPreview(id) { var c = s3c(), w = c.dwar || (c.dwar = { n: 0, rank: 1 }); return s3cLoad('domain_declare', { id: id, preview: true, mercs: w.n, mercRank: w.rank }, 'dpv', 'domain'); }
+  function renderDomainWar(box, id) {
+    var c = s3c(), d = c.dom && c.dom.id === id ? c.dom : null, pv = c.dpv && c.dpv.id === id ? W.domainPreviewView(c.dpv) : null, w = c.dwar || (c.dwar = { n: 0, rank: 1 });
+    if (!d) { s3cMissing(box, 'dom', 'domain_detail', '領地を読む', 'domain', { id: id }); return; }
+    if (c.dpvErr) note(box, c.dpvErr).classList.add('warn');
+    if (pv) { var h = el('div', 'tower-head'); h.appendChild(el('p', 'mut', d.name + 'の決戦')); h.appendChild(el('p', 'tower-floor' + (pv.risky ? ' bad' : ''), '勝つ見込み ' + pv.chance)); h.appendChild(el('p', 'mut', '今の備えのまま戦ったとき')); box.appendChild(h); infoBox(box, null, [pv.mineText, pv.foeText, pv.costText, pv.whenText]); }
+    sec(box, '兵を雇う');
+    var nums = []; for (var i = 0; i <= d.declare.mercMax; i++) nums.push({ id: i, label: i ? i + '隊' : '雇わない', on: w.n === i });
+    box.appendChild(segEl('dom-mercn', nums, function (n) { w.n = n; domPreview(id); }));
+    if (w.n) { var rs = []; for (var k = 1; k <= d.declare.mercRankMax; k++) rs.push({ id: k, label: '強さ' + k, on: w.rank === k }); box.appendChild(segEl('dom-mercr', rs, function (n) { w.rank = n; domPreview(id); })); note(box, '1隊 銀貨' + W.fmtInt(d.declare.mercCosts[w.rank - 1]) + '。今回の決戦だけ加わります。'); }
+    var p = padBox(box, 'stack top-gap'), b = btn('宣戦する', function () {
+      confirmSheet(d.name + 'に宣戦する', (pv ? pv.costText + '。' : '') + '24時間後に決戦です。取り消せません。', '宣戦する', function () { domDo('domain_declare', { id: id, mercs: w.n, mercRank: w.rank }, function (r) { return r.exposed ? '宣戦した。魔王軍だと知られた' : '宣戦した'; }).then(function (r) { if (r) { c.dpv = null; goBack(); } }); });
+    }, 'pri');
+    b.disabled = state.acting || !pv; p.appendChild(b);
+    note(box, '準備の間に、相手も備えを固めることがあります。負けても死にません。');
+  }
+  /* ===== 12-24 首都と領地 ここまで ===== */
   function renderTotalWar(box, gid) {
     var c = s3c(), pv = W.totalWarPreviewView(c.twPv);
     if (!gid) { note(box, '戦争の様子からギルドを選んでください。'); return; }
@@ -5141,7 +5263,7 @@
     towerWar: renderTowerWar, auctions: renderAuctions, craft: renderCraft, market: renderMarket, marketList: renderMarketList, trades: renderTrades,
     // 12-23 段階③ まとまり③④
     factions: renderFactions, wanted: renderWanted, raid: renderRaid, raidHistory: renderRaidHistory, guards: renderGuards, seize: renderSeize, war: renderWar,
-    totalWar: renderTotalWar, tournament: renderTournament, tournamentResults: renderTournamentResults,
+    totalWar: renderTotalWar, domains: renderDomains, domain: renderDomain, domainWar: renderDomainWar, tournament: renderTournament, tournamentResults: renderTournamentResults,
     // 12-24 段階④
     titles: renderTitles, titleInfo: renderTitleInfo, album: renderAlbum, albumLife: renderAlbumLife, albumView: renderAlbumLife, firsts: renderFirsts,
     rankings: renderRankings, rankingBoard: renderRankingBoard
