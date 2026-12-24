@@ -624,20 +624,42 @@
   var POLICY_FALLBACK = { hunt: { id: 'hunt', name: '狩り場で戦う', focus: [], combat: true, action: 'hunt', alloc: 'auto' } };
   function getPolicy(E, id) { return (E && typeof E.getPolicy === 'function' && E.getPolicy(id)) || POLICY_FALLBACK[id] || null; }
   function policyName(E, id) { var p = getPolicy(E, id); return p ? p.name : String(id); }
+  // 12-24 依頼と修行の段（計算と数字はサーバーの status.quests・questTier、名前は engine.js の QUEST_LINES）。画面は並べるだけ
+  function questTierName(E, t) { var S = E && E.SKILL_STAGES; return S ? S[(t - 1) * 2] + '・' + S[(t - 1) * 2 + 1] : ''; }
+  function questNote(E, p, status) {
+    var q = status && status.quests && status.quests[p.id];
+    if (!p.quest || !q) return '';
+    return questTierName(E, p.quest.tier) + (status.questTier && p.quest.tier > status.questTier ? '（1つ上）' : '') + '・見込み' + q[0] + '%' + (q.length > 1 ? '・成功で銀貨 約' + fmtInt(q[1]) : '');
+  }
+  // 次にふえるのはいつか（いちばん上まで出ていたら空）
+  function questNextText(E, status, kindName) {
+    var t = status && status.questTier;
+    if (!t || !E || !E.RANK_QUESTS || !E.SKILL_STAGES || t + E.RANK_QUESTS.reach >= E.RANK_QUESTS.tiers) return '';
+    return '階級が「' + E.SKILL_STAGES[t * 2] + '」になると、' + kindName + 'がまた増えます。';
+  }
   // status.availablePolicies（今の志で選べる方針）から、行動力で使えるものを種類ごとに
   function actionLists(E, status) {
     var out = { train: [], request: [], tower: null, hunt: null, all: [] };
     ((status && status.availablePolicies) || []).forEach(function (id) {
       var p = getPolicy(E, id);
       if (!p) return;
-      var item = { id: p.id, name: p.name, note: policyNote(E, p), combat: !!p.combat, action: p.action };
+      var item = { id: p.id, name: p.name, note: questNote(E, p, status) || policyNote(E, p), combat: !!p.combat, action: p.action };
+      if (p.quest) item.tier = p.quest.tier;
       out.all.push(item);
       if (p.action === 'train') out.train.push(item);
       else if (p.action === 'request') out.request.push(item);
       else if (p.action === 'tower') out.tower = item;
       else if (p.action === 'hunt') out.hunt = item;
     });
+    // 新しい段を上に（同じ段の中は今までの順）。段がないときは順番を変えない
+    [out.train, out.request].forEach(function (l) { l.forEach(function (x, i) { x.at = i; }); l.sort(function (a, b) { return (b.tier || 1) - (a.tier || 1) || a.at - b.at; }); l.forEach(function (x) { delete x.at; }); });
     return out;
+  }
+  // 段の修行・依頼の結果：1回なら「大成功」「成功」「失敗」、まとめてなら「成功7・失敗3」
+  function questResultText(res) {
+    var q = res.quest, n = q.great + q.ok + q.fail;
+    if (n <= 1) return q.great ? '大成功' : (q.ok ? '成功' : '失敗');
+    return [q.great ? '大成功' + q.great : null, q.ok ? '成功' + q.ok : null, q.fail ? '失敗' + q.fail : null].filter(Boolean).join('・');
   }
   // spend_action の返事の result.action → 1行の文
   // まとめてした回数：「×10」、途中で止まったら「×4（10回のうち）」。1回なら空
@@ -668,6 +690,7 @@
       var b = battleResultLines('hunt', h, E);
       if (b) parts.push(b.foe + 'と戦い' + b.outcomeText);
     });
+    if (res.quest) parts.unshift(questResultText(res));
     if (res.defeated && !res.tower && !res.hunts) parts.push('戦いに敗れた');
     if (res.died) parts.push('亡くなった');
     if (res.items) parts.push('成長の秘薬を手に入れた');
@@ -4104,9 +4127,11 @@
       line = b ? b.foe + 'と戦い' + b.outcomeText : pname;
       if (b) b.loot.filter(rwNotSilver).forEach(function (x) { items.push(x); });
     } else {
-      key = res.died ? 'lose' : (res.defeated ? 'bad' : (res.items ? 'great' : 'good'));
+      var qr = res.quest || null; // 12-24 段の修行・依頼
+      key = res.died ? 'lose' : (res.defeated ? 'bad' : (res.items || (qr && qr.great && !qr.fail && !qr.ok) ? 'great' : (qr && !qr.great && !qr.ok ? 'bad' : 'good')));
       line = pname + batchText(res) + (res.died ? '：亡くなった' : (res.defeated ? '：戦いに敗れた' : (res.items ? '：成長の秘薬を手に入れた' : '')));
-      if (res.asked > 1) lead = res.count + '回' + (res.died ? 'で亡くなった' : (res.defeated ? 'で戦いに敗れた' : '')); // 12-24 まとめて：合計を1回で出す
+      if (qr && !res.died && !res.defeated) lead = questResultText(res);
+      else if (res.asked > 1) lead = res.count + '回' + (res.died ? 'で亡くなった' : (res.defeated ? 'で戦いに敗れた' : '')); // 12-24 まとめて：合計を1回で出す
     }
     if (res.died && key !== 'lose') key = 'lose';
     return rwMake(kind, key, line, gains, items, lead);
@@ -4628,7 +4653,7 @@
     seasonName: seasonName, yearText: yearText, towerYear: towerYear, worldCalendar: worldCalendar, calendarText: calendarText, worldLine: worldLine, skillOf: skillOf,
     nextStepsView: nextStepsView, hideStep: hideStep, STEP_HIDE_MS: STEP_HIDE_MS, // 12-24 次の一手
     liveActionPoints: liveActionPoints, batchOptions: batchOptions, huntBatchOptions: huntBatchOptions, healView: healView, huntBatchView: huntBatchView, worldShareText: worldShareText, pendingItems: pendingItems, offlineSummary: offlineSummary, logItems: logItems,
-    actionLists: actionLists, actionResultText: actionResultText, towerView: towerView, policyName: policyName,
+    questNote: questNote, questNextText: questNextText, questTierName: questTierName, actionLists: actionLists, actionResultText: actionResultText, towerView: towerView, policyName: policyName,
     policyToggle: policyToggle, buildPolicy: buildPolicy, policyText: policyText,
     SPOUSE_SEX_LABELS: SPOUSE_SEX_LABELS, ADOPTION_COST: ADOPTION_COST, ADOPTION_HEIR_EXTRA: ADOPTION_HEIR_EXTRA, giftPrice: giftPrice,
     childrenView: childrenView, itemCount: itemCount, isSameSexCouple: isSameSexCouple, spouseView: spouseView, boardEntryText: boardEntryText,

@@ -1852,7 +1852,7 @@
     var stv = W.starterView(o), rc = rowcCtx(); // 12-24 案C：行の左の絵と札の枠
     sec(box, '行う');
     var g = grp(box, 'cardg');
-    row(g, { ic: rowcIc('act.train', rc), label: '修行', value: lists.train.length ? lists.train[lists.train.length - 1].name + (lists.train.length > 1 ? 'ほか' : '') : 'なし', onClick: function () { go('train'); } });
+    row(g, { ic: rowcIc('act.train', rc), label: '修行', value: lists.train.length ? (lists.train[0].tier ? lists.train[0] : lists.train[lists.train.length - 1]).name + (lists.train.length > 1 ? 'ほか' : '') : 'なし', onClick: function () { go('train'); } });
     row(g, { ic: rowcIc('act.request', rc), label: '依頼', value: lists.request.length + '件', onClick: function () { go('request'); } });
     if (stv) row(g, { ic: rowcIc('act.starter', rc), label: '始めたばかりの依頼', pill: String(stv.quests.length), onClick: function () { go('starter'); } });
     // 12-20 段階③ まとまり①：職業・旅（古い返事には出さない）
@@ -1903,6 +1903,8 @@
         extra: miniBtn(verb + (n > 1 ? '×' + n : ''), function () { doSpend(x.id, page, n); }, true) });
     });
     if (state.c.lastResult[page]) note(box, state.c.lastResult[page]);
+    var qn = W.questNextText(E, o.status, kind === 'train' ? '修行' : '依頼'); // 12-24 依頼と修行の段
+    if (o.status && o.status.quests) note(box, '見込みは能力が高いほど上がります。失敗しても、' + (kind === 'train' ? '伸びが半分' : '銀貨が4分の1') + 'になるだけです。' + qn);
     if (kind === 'request') note(box, '戦いありの依頼は、負けると瀕死になることがあります（まれに戦死）。' + (n > 1 ? 'まとめているときは、そこで止まります。' : ''));
     if (kind === 'request') worldNote(box);
   }
