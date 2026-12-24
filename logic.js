@@ -3484,7 +3484,23 @@
       if (!DECO_NAME.test(n) || !f || !decoFileOk(f.file)) return;
       frames[n] = { file: f.file, v: '--df-' + n, url: 'url("' + f.file + '")', cls: 'deco-f-' + n };
     });
-    return { file: ui.file, vars: vars, names: names, frames: frames };
+    // 12-24 画面の改善の絵：あとで読む飾り（ui.extra＝art/packs/ui_more.webp：判子・銀貨・章の扉・リボン）。
+    //   位置は extra の絵の中、絵の道は --dk-<名前>-u（style.css は var(--dk-<名前>-u, var(--d-ui))）。名前は late にも入れる（app.js が絵を読めてからクラスを付ける）
+    var late = null, ex = ui.extra;
+    if (ex && typeof ex === 'object' && ex.items && typeof ex.items === 'object' && ex.w > 0 && ex.h > 0 && decoFileOk(ex.file)) {
+      var epk = { w: ex.w, h: ex.h }, eurl = 'url("' + ex.file + '")', en = [];
+      Object.keys(ex.items).sort().forEach(function (k) {
+        var m = /^ui:([a-z0-9_]+)$/.exec(k), it = ex.items[k];
+        if (!m || names.indexOf(m[1]) >= 0 || !it || !visNum(it.x) || !visNum(it.y) || !(it.w > 0) || !(it.h > 0) || it.x < 0 || it.y < 0 || it.x + it.w > ex.w || it.y + it.h > ex.h) return;
+        var f = visArtFit({ item: it, pack: epk }, 0, 0);
+        vars['--dk-' + m[1] + '-s'] = f.size; vars['--dk-' + m[1] + '-p'] = f.pos; vars['--dk-' + m[1] + '-r'] = it.w + ' / ' + it.h; vars['--dk-' + m[1] + '-u'] = eurl;
+        names.push(m[1]); en.push(m[1]);
+      });
+      if (en.length) late = { file: ex.file, names: en };
+    }
+    var out = { file: ui.file, vars: vars, names: names, frames: frames };
+    if (late) out.late = late;
+    return out;
   }
   // 新しい挿絵（表の 364〜367：闘技大会・襲撃・取り立て／階級・進化）を報告の種類にあてる（なければ今までの絵）
   [['tournament', ['ev:tournament', 'ev:after_battle']], ['raided', ['ev:raid', 'ev:after_battle']], ['raid_defended', ['ev:raid', 'ev:after_battle']],
@@ -3885,8 +3901,453 @@
     rankScopes: rankScopes, rankScopeName: rankScopeName, rankingParams: rankingParams, rankValueText: rankValueText, rankingView: rankingView, rankingRowValue: rankingRowValue,
     PAGE_IDS: S4_PAGE_IDS };
   /* ===== 12-24 段階④ ここまで ===== */
+  /* ===== 12-24 画面の質感と結果の窓（案D・A）ここから =====
+   * 案D：画面全体に紙の目と端の暗さを重ね、体調が悪い・手配中・戦争中は画面のふちを赤くゆっくり脈打たせる（決まりは fxEdge）。
+   * 案A：修行・依頼・塔・戦い・職業の昇格・階級が上がった・姿が変わったあとに「結果の窓」を出す（中身は rw*）。
+   * 値はすべて今までのサーバーの返事（character.health・hunt.blockedBy・status.tower.blockedBy・factions・war・各操作の result）。新しいサーバーの値は使わない。
+   * DOM なし（テスト：web/tests/ui-d.test.mjs・ui-a.test.mjs）。画面は app.js の「12-24 画面の質感と結果の窓」、見た目は style.css の同じ名前の節
+   */
+  // ★仮：体調がこれより低いと「体調が悪い」（瀕死はサーバーの blockedBy: 'near_death' で見る）
+  var FX_HEALTH_LOW = 30, FX_HEALTH_DANGER = 15;
+  var FX_REASON_TEXT = { near_death: '瀕死', health: '体調が悪い', wanted: '手配中', exposed: '正体が知られた', war: '戦争中' };
+  // どの状態 → どのふちの効果か。level 0＝なし／1＝弱く遅い／2＝はっきり／3＝強く速い（瀕死）
+  function fxEdge(open, nowMs) {
+    var ch = open && open.character;
+    var none = { on: false, level: 0, reasons: [], cls: '', label: '' };
+    if (!ch || typeof ch !== 'object' || ch.alive === false) return none;
+    var reasons = [], level = 0;
+    var up = function (r, lv) { reasons.push(r); if (lv > level) level = lv; };
+    var hp = typeof ch.health === 'number' && isFinite(ch.health) ? ch.health : null;
+    var nd = (open.hunt && open.hunt.blockedBy === 'near_death') || (open.status && open.status.tower && open.status.tower.blockedBy === 'near_death');
+    if (nd) up('near_death', 3);
+    else if (hp !== null && hp < FX_HEALTH_DANGER) up('health', 2);
+    else if (hp !== null && hp < FX_HEALTH_LOW) up('health', 1);
+    var m = hudMarks(open, nowMs);
+    if (m.wanted) up('wanted', m.wanted.level >= 3 ? 2 : 1);
+    if (m.exposed) up('exposed', 2);
+    if (m.war && m.war.phase === 'active') up('war', 2); // もうすぐ戦争（soon）は帯の細い帯だけ
+    if (!level) return none;
+    return { on: true, level: level, reasons: reasons, cls: 'fx-lv' + level,
+      label: reasons.map(function (r) { return FX_REASON_TEXT[r]; }).join('・') };
+  }
+  // 飾りの写しに新しい絵（Gemini があとで描く）があれば使う印。なければ今までどおり（CSS の代わりの見た目）
+  var DECO_OPT_KEYS = ['paper_grain', 'edge_thorns', 'crest_win', 'crest_lose', 'crest_great', 'coins_scatter'];
+  var DECO_TILE_KEYS = ['paper_grain']; // 敷き詰める絵：まとめ絵から1枚を切り出してくり返す（app.js が canvas で切り出す）
+  var decoVarsBase = decoVars;
+  // → 今までの decoVars に keys（あるときだけ deco-k-<名前> のクラス）と tiles（切り出す位置）を足す。frames の rankup は今までの決まりで deco-f-rankup
+  function decoVarsFx(ui) {
+    var d = decoVarsBase(ui);
+    if (!d) return d;
+    d.keys = []; d.tiles = {};
+    DECO_OPT_KEYS.forEach(function (n) {
+      if (d.names.indexOf(n) < 0) return;
+      d.keys.push({ name: n, cls: 'deco-k-' + n });
+      if (DECO_TILE_KEYS.indexOf(n) >= 0) {
+        var it = ui.items['ui:' + n];
+        d.tiles[n] = { x: it.x, y: it.y, w: it.w, h: it.h, v: '--dt-' + n, cls: 'deco-t-' + n };
+      }
+    });
+    return d;
+  }
+  VIS_API.decoVars = decoVarsFx;
+
+  // ---- 案A 結果の窓 ----
+  var RW_TITLES = { great: '大成功', good: '成功', bad: '失敗', win: '勝利', lose: '敗北', rank: '階級が上がった', evolve: '姿が変わった' };
+  // 題 → 判子（絵があれば ui:crest_<crest>）・判子の字・色の向き（great/good＝金・bad＝赤）
+  var RW_SEALS = { great: ['great', '極', 'great'], good: ['win', '成', 'good'], bad: ['lose', '失', 'bad'], win: ['win', '勝', 'good'],
+    lose: ['lose', '敗', 'bad'], rank: ['great', '昇', 'great'], evolve: ['great', '化', 'great'] };
+  var RW_LINE_MAX = 46; // ★仮：ひとことの長さ（越えたら…）
+  var RW_ABILITY_MAX = 4; // ★仮：数え上げる能力は増え減りの大きい順に4つまで
+  var RW_ALWAYS_FULL = ['rank', 'evolve']; // ★仮：階級・姿はめったにないので毎回大きい版
+  function rwShort(t, max) {
+    var s = typeof t === 'string' ? t.replace(/[ \t\r\n\f\v]+/g, ' ').trim() : ''; // 全角の空白（決闘の「　」）は残す
+    var n = max || RW_LINE_MAX;
+    return s.length > n ? s.slice(0, n - 1) + '…' : s;
+  }
+  function rwMake(kind, key, line, gains, items) {
+    var seal = RW_SEALS[key];
+    return { kind: kind, key: key, title: RW_TITLES[key], crest: seal[0], glyph: seal[1], tone: seal[2], line: rwShort(line),
+      gains: gains || [], items: items || [] };
+  }
+  function rwNum(x) { return typeof x === 'number' && isFinite(x); }
+  // 数え上げる行：{ id, label, value（数）, digits, text（最後に出す文字） }
+  function rwGain(id, label, v, digits) {
+    return { id: id, label: label, value: v, digits: digits, text: fmtSigned(v, digits), up: v > 0 };
+  }
+  function rwAbilityGains(E, gains) {
+    if (!gains || typeof gains !== 'object' || !E || !E.ABILITIES) return [];
+    var list = [];
+    E.ABILITIES.forEach(function (a) {
+      var g = gains[a.id];
+      if (rwNum(g) && Math.abs(g) >= 0.005) list.push(rwGain(a.id, a.name, g, 2));
+    });
+    list.sort(function (x, y) { return Math.abs(y.value) - Math.abs(x.value); });
+    return list.slice(0, RW_ABILITY_MAX);
+  }
+  function rwMoneyGains(res) {
+    var out = [];
+    if (res && rwNum(res.money) && Math.abs(res.money) >= 0.5) out.push(rwGain('silver', '銀貨', Math.round(res.money), 0));
+    if (res && rwNum(res.fame) && Math.abs(res.fame) >= 0.05) out.push(rwGain('fame', '名声', res.fame, 1));
+    return out;
+  }
+  function rwNotSilver(t) { return typeof t === 'string' && t.indexOf('銀貨') !== 0; }
+  // 行動（spend_action・hunt の result.action）→ 窓。kind は方針の種類（train／request／tower／hunt）
+  function rwFromAction(E, res) {
+    if (!res || typeof res !== 'object') return null;
+    var kind = ['train', 'request', 'tower', 'hunt'].indexOf(res.kind) >= 0 ? res.kind : (res.tower ? 'tower' : (res.hunts ? 'hunt' : 'train'));
+    var gains = rwMoneyGains(res).concat(rwAbilityGains(E, res.gains)), items = [], key = 'good', line = '';
+    var pname = policyName(E, res.policy);
+    if (res.items) items.push('成長の秘薬');
+    if (kind === 'tower') {
+      var t = (res.tower || []).filter(function (x) { return x && !x.blocked && !x.atTop; })[0] || null;
+      if (!t) key = 'good';
+      else if (t.lost) key = 'lose';
+      else if (t.reachedTop || t.newRecord) key = 'great';
+      else if (t.fled) key = 'bad';
+      else key = t.to > t.from ? 'good' : 'bad';
+      line = t ? (t.lost ? t.lostFloor + '階で敗れ、瀕死で戻った' : (t.fled ? (t.fledFloor || t.to + 1) + '階で逃げ帰った'
+        : (t.reachedTop ? '最上階に着いた' : t.from + '階から' + t.to + '階まで登った' + (t.newRecord ? '（自己最高）' : '')))) : pname;
+    } else if (kind === 'hunt') {
+      var h = (res.hunts || [])[0], b = h ? battleResultLines('hunt', h, E) : null;
+      key = !b ? 'good' : (b.good ? 'win' : (b.bad ? 'lose' : 'bad'));
+      line = b ? b.foe + 'と戦い' + b.outcomeText : pname;
+      if (b) b.loot.filter(rwNotSilver).forEach(function (x) { items.push(x); });
+    } else {
+      key = res.died ? 'lose' : (res.defeated ? 'bad' : (res.items ? 'great' : 'good'));
+      line = pname + (res.died ? '：亡くなった' : (res.defeated ? '：戦いに敗れた' : (res.items ? '：成長の秘薬を手に入れた' : '')));
+    }
+    if (res.died && key !== 'lose') key = 'lose';
+    return rwMake(kind, key, line, gains, items);
+  }
+  // 戦い（battleResultLines の boss／spar、duelResultView）→ 窓。raw は返事そのもの（銀貨の数）
+  function rwFromBattle(b, raw) {
+    if (!b || typeof b !== 'object') return null;
+    var kind = b.kind === 'duel' || b.kind === 'boss' || b.kind === 'spar' ? b.kind : 'hunt';
+    var key = b.good ? (kind === 'boss' && b.outcome === 'won' ? 'great' : 'win') : (b.bad ? 'lose' : 'bad');
+    var gains = [], items = (b.loot || []).filter(rwNotSilver).slice();
+    var sv = raw && rwNum(raw.silver) && raw.silver > 0 ? raw.silver : 0;
+    if (sv) gains.push(rwGain('silver', '銀貨', kind === 'duel' && !b.good ? -sv : sv, 0));
+    if (kind === 'duel') items = items.filter(function (x) { return x.indexOf('銀貨') < 0; });
+    var line = (b.lines && b.lines[0]) || (b.foe ? b.foe + (kind === 'duel' ? 'との決闘　' : '　') + b.outcomeText : b.summary);
+    return rwMake(kind, key, line, gains, items);
+  }
+  // 職業の昇格の依頼（prof_quest の result）。見送ったときは窓を出さない
+  function rwFromProfQuest(res, accept) {
+    if (accept === false || !res || typeof res !== 'object') return null;
+    var t = res.result && typeof res.result.text === 'string' ? res.result.text : '';
+    var key = /失敗/.test(t) ? 'bad' : (/上がった/.test(t) ? 'rank' : 'good');
+    return rwMake('prof', key, t || '昇格の依頼を受けた', [], []);
+  }
+  // 階級が上がった（'rank'）・姿が変わった（'evolve'）。visFlourishOf の答えと今のキャラ
+  function rwFromFlourish(fl, ch, formName) {
+    if (fl !== 'rank' && fl !== 'evolve') return null;
+    var line = fl === 'rank' ? (ch && ch.rank && typeof ch.rank.name === 'string' ? '階級「' + ch.rank.name + '」になった' : '階級が上がった')
+      : (typeof formName === 'string' && formName ? '「' + formName + '」の姿になった' : '新しい姿になった');
+    return rwMake(fl, fl, line, [], []);
+  }
+  // 大きい版（full）か短い版（short）か出さない（off）か。seen はこの開いているあいだに出した種類 { kind: 回数 }
+  function rwMode(seen, kind, enabled) {
+    if (enabled === false || !kind) return 'off';
+    if (RW_ALWAYS_FULL.indexOf(kind) >= 0) return 'full';
+    return seen && seen[kind] > 0 ? 'short' : 'full';
+  }
+  function rwSeen(seen, kind) { var s = {}; Object.keys(seen || {}).forEach(function (k) { s[k] = seen[k]; }); s[kind] = (s[kind] || 0) + 1; return s; }
+  // 設定の保存の値（prefs.js が文字で持つ）。'0' のときだけ出さない（はじめは出す）
+  var RW_PREF_KEY = 'septinent.resultWindow';
+  function rwPrefOn(raw) { return raw !== '0'; }
+  function rwPrefRaw(on) { return on ? '1' : '0'; }
+  var RW_SHORT_MS = 1200; // 短い版はこの時間で自分で閉じる
+  var FX_API = { edge: fxEdge, HEALTH_LOW: FX_HEALTH_LOW, HEALTH_DANGER: FX_HEALTH_DANGER, OPT_KEYS: DECO_OPT_KEYS };
+  var RW_API = { fromAction: rwFromAction, fromBattle: rwFromBattle, fromProfQuest: rwFromProfQuest, fromFlourish: rwFromFlourish,
+    mode: rwMode, seen: rwSeen, prefOn: rwPrefOn, prefRaw: rwPrefRaw, PREF_KEY: RW_PREF_KEY, SHORT_MS: RW_SHORT_MS, TITLES: RW_TITLES, short: rwShort };
+  /* ===== 12-24 画面の質感と結果の窓 ここまで ===== */
+  /* ===== 12-24 案E・B 強さで見た目が変わる・章と墓碑 ここから =====
+   * 案E：階級（character.rank.stage。0〜9＝見習い〜伝説。サーバーの playerRank＝一番高い技能の段階）を5つの縁にまとめる（★仮：2段階で1つ）。
+   *   1＝木・2＝青銅と革・3＝銀・4＝金と薔薇・5＝金と紅玉と黒い翼。絵（ui:frame_tier1〜5）があれば絵、なければ CSS の輪。
+   * 案B：人生の区切り（前の返事と今の返事のキャラを比べて分かるものだけ）に章の札、亡くなったあとの画面に墓碑。
+   *   絵（ui:chapter_door・ui:ribbon_bronze/silver/gold・frames.tombstone）があれば絵、なければ CSS の代わりの見た目。DOM なし（テスト：web/tests/ui-eb.test.mjs）
+   */
+  var TIER_COUNT = 5;
+  var TIER_NAMES = ['木の縁', '青銅の縁', '銀の縁', '金の縁', '紅玉の縁'];
+  // 階級（{ stage } か数）→ 縁の段 1〜5。分からないときは 1（木）
+  function tierOfRank(rank) {
+    var st = rank && typeof rank === 'object' ? rank.stage : rank;
+    if (typeof st !== 'number' || !isFinite(st)) return 1;
+    return Math.max(1, Math.min(TIER_COUNT, Math.floor(st / 2) + 1));
+  }
+  // 帯の丸い顔：自分の種族・性別・年齢の立ち絵と、縁の段
+  function tierView(E, ch) {
+    if (!ch) return null;
+    var t = tierOfRank(ch.rank), rn = ch.rank && typeof ch.rank.name === 'string' ? ch.rank.name : null;
+    return { tier: t, cls: 'tier-' + t, artKey: 'ui:frame_tier' + t, name: TIER_NAMES[t - 1], rankName: rn,
+      label: (rn ? '階級 ' + rn + '・' : '') + TIER_NAMES[t - 1], sprite: portraitSprite(E, ch), charId: ch.charId || null };
+  }
+  // 縁の段が上がったか（同じキャラのときだけ。別のキャラに移ったときは上がったとしない）
+  function tierRose(prev, cur) {
+    return !!(prev && cur && prev.charId && prev.charId === cur.charId && cur.tier > prev.tier);
+  }
+
+  // ---- 章の札 ----
+  // ★仮：章の番号は人生の区切りごとに決める（序章＝家を継ぐ・生まれ変わる、第一章＝成人の儀、第二章＝結婚、第三章＝最初の子、終章＝死）
+  var CHAP_ORDER = ['heir', 'rebirth', 'adult', 'marriage', 'birth', 'death'];
+  var CHAP_NUMS = { heir: '序章', rebirth: '序章', adult: '第一章', marriage: '第二章', birth: '第三章', death: '終章' };
+  var CHAP_TITLES = { heir: '家を継ぐ', rebirth: '新たな命', adult: '成人の儀', marriage: '伴侶', birth: '親になる', death: '生涯を終えて' };
+  function chapKids(ch) { return Array.isArray(ch && ch.children) ? ch.children.filter(function (c) { return c && !c.adopted; }).length : 0; }
+  // 前の返事のキャラ（prev）と今の返事のキャラ（ch）→ 起きた区切りの種類の一覧（CHAP_ORDER の順）。前がないときは何も出さない（開き直しで出し直さない）
+  function chapterEvents(prev, ch) {
+    if (!prev || !ch || typeof ch !== 'object' || typeof prev !== 'object') return [];
+    var out = [];
+    if (prev.charId !== ch.charId) {
+      // 次の人生：亡くなったキャラ → 生きている新しいキャラ
+      if (prev.alive === false && ch.alive !== false && typeof ch.generation === 'number') {
+        var heir = ch.generation > 1 && typeof prev.generation === 'number' && ch.generation === prev.generation + 1;
+        out.push(heir ? 'heir' : 'rebirth');
+      }
+      return out;
+    }
+    if (!prev.path && ch.path && ch.alive !== false) out.push('adult');
+    if (prev.married === false && ch.married === true) out.push('marriage');
+    if (chapKids(prev) === 0 && chapKids(ch) > 0) out.push('birth');
+    if (prev.alive !== false && ch.alive === false) out.push('death');
+    return out;
+  }
+  function chapKey(ch, kind) { return (ch && ch.charId ? ch.charId : '?') + ':' + kind; }
+  // 章の札の中身。kind は chapterEvents の答えの1つ
+  function chapterCard(E, kind, ch, prev) {
+    if (!ch || !CHAP_NUMS[kind]) return null;
+    var line = '';
+    if (kind === 'heir') line = (ch.generation || 2) + '代目として' + (ch.familyName ? ch.familyName + 'の' : '') + '家を継いだ';
+    else if (kind === 'rebirth') line = continentNameOf(E, ch.continent) + 'の' + raceNameOf(E, ch.race) + 'として生まれ変わった';
+    else if (kind === 'adult') {
+      var p = E && Array.isArray(E.PATHS) ? E.PATHS.filter(function (x) { return x.id === ch.path; })[0] : null;
+      line = '志「' + (p && p.name ? p.name : '—') + '」を胸に、大人の道を歩みはじめた';
+    } else if (kind === 'marriage') line = ch.spouse && ch.spouse.name ? ch.spouse.name + 'と結ばれた' : '伴侶と結ばれた';
+    else if (kind === 'birth') {
+      var kid = (ch.children || []).filter(function (c) { return c && !c.adopted; })[0];
+      line = kid ? (kid.name ? kid.name + 'が' : (kid.sex === 'female' ? '娘が' : '息子が')) + '生まれた' : '子が生まれた';
+    } else if (kind === 'death') line = fmtInt(ch.age) + '歳で' + causeText(ch.deathCause) + 'により世を去った';
+    var y = towerYear(ch);
+    return { kind: kind, key: chapKey(ch, kind), num: CHAP_NUMS[kind], title: CHAP_TITLES[kind], head: CHAP_NUMS[kind] + '　' + CHAP_TITLES[kind],
+      line: line, when: y === null ? '' : yearText(y), name: fullName(ch), artKey: 'ui:chapter_door' };
+  }
+  // 出していない章だけを並べる（seen：出したことのある key の集まり。{ key: true }）
+  function chapterQueue(E, prev, ch, seen) {
+    var s = seen || {};
+    return chapterEvents(prev, ch).map(function (k) { return chapterCard(E, k, ch, prev); })
+      .filter(function (c) { return c && !s[c.key]; });
+  }
+  // 返事のキャラから、比べるのに要る分だけ写す
+  function chapSnap(ch) {
+    if (!ch) return null;
+    return { charId: ch.charId, alive: ch.alive, path: ch.path || null, married: !!ch.married, generation: ch.generation,
+      children: (ch.children || []).map(function (c) { return { adopted: !!(c && c.adopted) }; }) };
+  }
+
+  // ---- 墓碑 ----
+  // 称号 → 飾りのリボン（★仮：一番乗りと塔の最上階・伝説の珍しさ＝金、立場（順位・持ち主・王者）＝銀、条件＝銅）
+  function ribbonOf(t) {
+    if (!t || typeof t !== 'object') return 'bronze';
+    if (t.kind === 'first' || /^tower_top:/.test(String(t.id || '')) || t.rarity === 'legendary') return 'gold';
+    if (t.kind === 'position') return 'silver';
+    return 'bronze';
+  }
+  var RIBBON_ORDER = { gold: 0, silver: 1, bronze: 2 };
+  var RIBBON_NAMES = { gold: '金', silver: '銀', bronze: '銅' };
+  // 墓碑に出す称号：title_list の返事（読んであれば）からこの人生で手に入れたもの。なければ open の titles（塔の称号。アカウントのもの）
+  function tombTitles(ch, openTitles, listRes) {
+    var out = [], seen = {}, fromList = !!(listRes && Array.isArray(listRes.owned));
+    var add = function (t) {
+      if (!t || typeof t.id !== 'string' || seen[t.id]) return;
+      seen[t.id] = true;
+      var rb = ribbonOf(t);
+      out.push({ id: t.id, name: t.name || '—', short: titleShortOf(t), ribbon: rb, cls: 'rb-' + rb, artKey: 'ui:ribbon_' + rb, ribbonName: RIBBON_NAMES[rb] });
+    };
+    if (fromList) listRes.owned.forEach(function (t) { if (t && (t.lifeNumber === undefined || t.lifeNumber === (ch && ch.lifeNumber))) add(t); });
+    else (Array.isArray(openTitles) ? openTitles : []).forEach(add);
+    out.sort(function (a, b) { return RIBBON_ORDER[a.ribbon] - RIBBON_ORDER[b.ribbon]; });
+    return { list: out, scope: fromList ? 'life' : 'account',
+      note: fromList ? null : '称号はこの人生のものだけを分けられないので、アカウントの塔の称号を出しています' };
+  }
+  // 墓碑の中身。open は今の返事（status.tower・titles を使う）、listRes は title_list の result（読んでいなければ null）
+  function tombstoneView(E, ch, open, listRes) {
+    if (!ch) return null;
+    var died = towerYear(ch), born = typeof ch.birthYear === 'number' && isFinite(ch.birthYear) ? ch.birthYear : null;
+    var span = born !== null && died !== null ? yearText(born) + ' 〜 ' + yearText(died) : '';
+    var sk = ch.skills && typeof ch.skills === 'object' ? ch.skills : {};
+    var top = Object.keys(ABILITY_NAMES).filter(function (id) { return sk[id] && typeof sk[id].value === 'number'; })
+      .map(function (id, i) { return { id: id, i: i, value: sk[id].value, stageName: sk[id].name || '' }; })
+      .sort(function (a, b) { return b.value - a.value || a.i - b.i; }).slice(0, 3)
+      .map(function (x) { return { id: x.id, name: ABILITY_NAMES[x.id], stageName: x.stageName, icon: abilityIconClass(x.id), text: ABILITY_NAMES[x.id] + '　' + x.stageName }; });
+    var feats = [];
+    var tw = open && open.status && open.status.tower;
+    if (tw && typeof tw.highestFloor === 'number' && tw.highestFloor > 0) feats.push((tw.towerName || '塔') + 'の' + fmtInt(tw.highestFloor) + '階' + (tw.reachedTop ? '（最上階）' : '') + 'まで登った');
+    if (typeof ch.fame === 'number' && ch.fame > 0) feats.push('名声 ' + (Math.round(ch.fame * 10) / 10));
+    if (ch.married && ch.spouse && ch.spouse.name) feats.push(ch.spouse.name + 'と連れ添った');
+    var kids = Array.isArray(ch.children) ? ch.children.length : 0;
+    if (kids > 0) feats.push('子 ' + kids + '人');
+    if (typeof ch.generation === 'number' && ch.generation > 1) feats.push(ch.generation + '代目');
+    var t = tierOfRank(ch.rank), tt = tombTitles(ch, open ? open.titles : null, listRes);
+    return { name: fullName(ch), who: [raceNameOf(E, ch.race), sexName(ch.sex)].join('・'), spanText: span,
+      ageText: typeof ch.age === 'number' ? '享年 ' + fmtInt(ch.age) + '歳' : '', causeText: ch.alive === false ? causeText(ch.deathCause) + 'により' : '',
+      rankText: ch.rank && ch.rank.name ? '階級 ' + ch.rank.name : '', tier: t, tierCls: 'tier-' + t,
+      abilities: top, feats: feats, titles: tt.list, titleScope: tt.scope, titleNote: tt.note,
+      chapter: chapterCard(E, 'death', ch, null), sprite: portraitSprite(E, ch), frame: 'tombstone' };
+  }
+  // 新しい絵の名前（あれば deco-k-<名前> のクラス。案D の決まりにのせる）
+  var EB_OPT_KEYS = ['frame_tier1', 'frame_tier2', 'frame_tier3', 'frame_tier4', 'frame_tier5', 'chapter_door', 'ribbon_bronze', 'ribbon_silver', 'ribbon_gold'];
+  var decoVarsD = VIS_API.decoVars; // 案D の decoVarsFx を包む（案D の OPT_KEYS はそのまま）
+  function decoVarsEB(ui) {
+    var d = decoVarsD(ui);
+    if (!d || !d.keys) return d;
+    EB_OPT_KEYS.forEach(function (n) { if (d.names.indexOf(n) >= 0) d.keys.push({ name: n, cls: 'deco-k-' + n }); });
+    return d;
+  }
+  VIS_API.decoVars = decoVarsEB;
+  var CHAP_SHOW_MS = 3200; // 章の札を出しておく時間（押せばすぐ閉じる）
+  var TIER_API = { of: tierOfRank, view: tierView, rose: tierRose, NAMES: TIER_NAMES, COUNT: TIER_COUNT };
+  var CHAP_API = { events: chapterEvents, card: chapterCard, queue: chapterQueue, snap: chapSnap, key: chapKey, ORDER: CHAP_ORDER, SHOW_MS: CHAP_SHOW_MS };
+  var TOMB_API = { view: tombstoneView, titles: tombTitles, ribbonOf: ribbonOf, OPT_KEYS: EB_OPT_KEYS };
+  /* ===== 12-24 案E・B ここまで ===== */
+  /* ===== 12-24 案C 一覧を札に ここから =====
+   * 一覧の行の左に小さな絵（28px ★仮）を出す決まりと、修行・依頼の行に「何が伸びるか・銀貨が入るか」の小さなアイコンを出す決まり。DOM なし（テスト：web/tests/ui-c.test.mjs）
+   * 絵の選び方：① 今ある小さな絵（icons.webp の ic-* クラス。いつも読めている）→ ② 絵のまとめ（manifest）の今ある絵（通行証・手配書・職業・ギルド・勢力・装備）
+   *   → ③ これから描く行の絵 row:<名前>（art/packs/rowicons.webp。まとめに入れば自動で使う）。③ がまだないときは CSS の代わりの丸（row-ph）
+   * 伸びるもの：方針の focus（伸びやすい能力）と、依頼なら銀貨。わからないもの（基礎鍛錬の「全体が少しずつ」など）は出さない
+   */
+  var ROWC_NAME = /^[a-z0-9_]+$/;
+  // 行の名前 → { cls：今ある ic-* / keys：まとめのキー（前から順に探す） }。ctx で中身が変わるものは関数
+  var ROWC_MAP = {
+    // 行動
+    'act.train': function (c) { return pathIconClass(c.path) ? { cls: pathIconClass(c.path) } : { keys: ['row:train'] }; },
+    'act.request': { keys: ['row:request'] },
+    'act.starter': { keys: ['row:request'] },
+    'act.profs': function (c) { return { keys: rowcIdKey('job:', c.profId, PROF_NAMES).concat(['row:profs']) }; },
+    'act.travel': { keys: ['icon:pass'] },
+    'act.market': { keys: ['row:market'] },
+    'act.trades': { keys: ['row:trade'] },
+    'act.factions': function (c) { return { keys: rowcIdKey('faction:', c.factionId).concat(['row:factions']) }; },
+    'act.wanted': { keys: ['icon:wanted'] },
+    'act.policy': { keys: ['row:policy'] },
+    // 家族
+    'fam.spouse': { keys: ['row:spouse'] },
+    'fam.kids': { keys: ['row:kids'] },
+    'fam.album': { keys: ['row:album'] },
+    'fam.board': { keys: ['row:board'] },
+    'fam.npcs': { keys: ['row:npcs'] },
+    'fam.settings': { keys: ['row:settings'] },
+    // その他
+    'more.name': { keys: ['row:profile'] },
+    'more.notify': { keys: ['row:notify'] },
+    'more.afterDeath': { keys: ['row:afterlife'] },
+    'more.guilds': function (c) { return { keys: rowcIdKey('guild:', c.guildId).concat(['row:guild']) }; },
+    'more.guildGov': function (c) { return { keys: rowcIdKey('guild:', c.guildId).concat(['row:guild']) }; },
+    'more.auctions': { keys: ['row:auction'] },
+    'more.rankings': { keys: ['row:ranking'] },
+    'more.chronicle': { keys: ['row:chronicle'] },
+    'more.blocks': { keys: ['row:block'] },
+    'more.resultWindow': { keys: ['row:settings'] },
+    // 戦い
+    'battle.hunt': { keys: ['row:hunt'] },
+    'battle.boss': { keys: ['row:boss'] },
+    'battle.spar': { keys: ['faction:knight'] },
+    'battle.tower': { keys: ['row:tower'] },
+    'battle.towerWar': { keys: ['row:tower'] },
+    'battle.raid': { keys: ['row:raid'] },
+    'battle.war': { keys: ['row:war'] },
+    'battle.tournament': { keys: ['row:tournament'] },
+    'battle.duel': { keys: ['row:duel'] },
+    'battle.strategy': { keys: ['row:strategy'] },
+    'battle.gear': { keys: ['slot:weapon'] },
+    'battle.craft': function (c) { return { keys: rowcIdKey('job:', c.crafterId, PROF_NAMES).concat(['row:profs']) }; },
+    'battle.guards': { keys: ['job:guard'] },
+    'battle.schools': { keys: ['row:schools'] },
+    'battle.masters': { keys: ['row:masters'] },
+    'battle.duelHistory': { keys: ['row:records'] },
+    'battle.raidHistory': { keys: ['row:records'] }
+  };
+  // サーバーの id からまとめのキー（形がおかしい id・知らない職業は使わない）
+  function rowcIdKey(prefix, id, known) {
+    if (typeof id !== 'string' || !ROWC_NAME.test(id)) return [];
+    if (known && !Object.prototype.hasOwnProperty.call(known, id)) return [];
+    return [prefix + id];
+  }
+  // 行の名前 → { cls, keys, ph（まとめの絵が来るまで代わりの丸を出す） } / null（絵を出さない行）
+  function rowcIcon(id, ctx) {
+    var m = Object.prototype.hasOwnProperty.call(ROWC_MAP, id) ? ROWC_MAP[id] : null;
+    if (!m) return null;
+    var s = typeof m === 'function' ? m(ctx || {}) : m;
+    if (s.cls) return { cls: s.cls, keys: null, ph: false };
+    return { cls: null, keys: s.keys.slice(), ph: true };
+  }
+  // 修行・依頼の1つずつ（actionLists の item）→ 左の絵：志の道の絵。志のないもの（基礎鍛錬・町の手伝い）は row:train／row:request
+  function rowcItemIcon(E, item) {
+    var p = item && getPolicy(E, item.id);
+    if (!p) return null;
+    var pc = pathIconClass(p.path);
+    if (pc) return { cls: pc, keys: null, ph: false };
+    if (p.action === 'train') return { cls: null, keys: ['row:train'], ph: true };
+    if (p.action === 'request') return { cls: null, keys: ['row:request'], ph: true };
+    return null;
+  }
+  // 修行・依頼で動くもの → [{ kind: 'stat'|'silver', id, cls, label }]。わからないときは []
+  function rowcEffects(E, item) {
+    var p = item && getPolicy(E, item.id), out = [];
+    if (!p) return out;
+    (Array.isArray(p.focus) ? p.focus : []).forEach(function (a) {
+      if (ART_ABILITIES.indexOf(a) < 0 || out.some(function (x) { return x.id === a; })) return;
+      out.push({ kind: 'stat', id: a, cls: abilityIconClass(a), label: ABILITY_NAMES[a] });
+    });
+    if (p.action === 'request') out.push({ kind: 'silver', id: 'silver', cls: 'ic ic-silver', label: '銀貨' });
+    return out;
+  }
+  // 読み上げ：「伸びる：筋力・敏捷／銀貨が入る」
+  function rowcEffectsLabel(fx) {
+    var st = (fx || []).filter(function (x) { return x.kind === 'stat'; }).map(function (x) { return x.label; });
+    var parts = [];
+    if (st.length) parts.push('伸びる：' + st.join('・'));
+    if ((fx || []).some(function (x) { return x.kind === 'silver'; })) parts.push('銀貨が入る');
+    return parts.join('／');
+  }
+  // 絵師に頼む行の絵の一覧（コードが使う row: のキー。重ねて使うものは1つ）
+  function rowcRowKeys() {
+    var seen = {}, out = [];
+    var add = function (s) { (s && s.keys || []).forEach(function (k) { if (/^row:/.test(k) && !seen[k]) { seen[k] = true; out.push(k); } }); };
+    Object.keys(ROWC_MAP).forEach(function (id) { add(rowcIcon(id, {})); });
+    add({ keys: ['row:train', 'row:request'] });
+    return out.sort();
+  }
+  // 飾りの写し：ui:row_frame（720×120 の横長の枠）があれば札の枠に使う（案D の紙の目と同じく切り出して --dt-row_frame）
+  var C_OPT_KEYS = ['row_frame'];
+  var decoVarsE = VIS_API.decoVars; // 案E・B の decoVarsEB を包む
+  function decoVarsC(ui) {
+    var d = decoVarsE(ui);
+    if (!d || !d.keys) return d;
+    C_OPT_KEYS.forEach(function (n) {
+      if (d.names.indexOf(n) < 0) return;
+      var it = ui.items['ui:' + n];
+      d.keys.push({ name: n, cls: 'deco-k-' + n });
+      d.tiles[n] = { x: it.x, y: it.y, w: it.w, h: it.h, v: '--dt-' + n, cls: 'deco-t-' + n };
+    });
+    return d;
+  }
+  VIS_API.decoVars = decoVarsC;
+  var ROWC_API = { icon: rowcIcon, itemIcon: rowcItemIcon, effects: rowcEffects, effectsLabel: rowcEffectsLabel, rowKeys: rowcRowKeys, MAP_IDS: Object.keys(ROWC_MAP), OPT_KEYS: C_OPT_KEYS };
+  /* ===== 12-24 案C 一覧を札に ここまで ===== */
+  /* ===== 12-24 画面の改善の絵 ここから =====
+   * decoVars の keys を、すぐ付けるもの（ui.webp の絵）と、あとで読む絵（ui_more.webp）が読めてから付けるものに分ける。DOM なし（テスト：web/tests/ui-art.test.mjs）
+   */
+  function decoSplit(d) {
+    var now = [], late = [], ln = d && d.late && Array.isArray(d.late.names) ? d.late.names : [];
+    (d && Array.isArray(d.keys) ? d.keys : []).forEach(function (k) { (ln.indexOf(k.name) >= 0 ? late : now).push(k); });
+    return { now: now, late: late, file: ln.length && d.late.file ? d.late.file : null };
+  }
+  VIS_API.decoSplit = decoSplit;
+  /* ===== 12-24 画面の改善の絵 ここまで ===== */
   return {
+    tier: TIER_API, chap: CHAP_API, tomb: TOMB_API, // 12-24 案E・B
+    rowc: ROWC_API, // 12-24 案C 一覧を札に
     vis: VIS_API, // 12-24 見た目の強化
+    fx: FX_API, rw: RW_API, // 12-24 画面の質感と結果の窓（案D・A）
     s4: S4_API, // 12-24 段階④
     ART_AGE_YOUNG: ART_AGE_YOUNG,
     // 12-23 段階③ まとまり③④（S3C）

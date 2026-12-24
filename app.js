@@ -80,13 +80,18 @@
   function sec(parent, text) { var p = el('p', 'sec', text); parent.appendChild(p); return p; }
   function grp(parent, cls) { var g = el('div', 'grp' + (cls ? ' ' + cls : '')); parent.appendChild(g); return g; }
   function row(g, o) {
-    var r = el(o.onClick ? 'button' : (o.tag || 'div'), 'li' + (o.tall ? ' tall' : '') + (o.danger ? ' danger' : '') + (o.cls ? ' ' + o.cls : ''));
+    var r = el(o.onClick ? 'button' : (o.tag || 'div'), 'li' + (o.tall ? ' tall' : '') + (o.danger ? ' danger' : '') + (o.cls ? ' ' + o.cls : '')
+      + (o.pill || o.hot ? ' li-hot' : '')); // 12-24 案C：札（数の印）が付いている行はふちを差し色に
     if (o.onClick) { r.type = 'button'; r.addEventListener('click', o.onClick); if (o.disabled) r.disabled = true; }
+    var ric = o.ic ? rowcIcon(r, o.ic) : null; // 12-24 案C：左の小さな絵
     if (o.sub) {
       var m = el('span', 'li-main');
       if (o.when) m.appendChild(el('span', 'when', o.when));
       m.appendChild(el('span', null, o.label));
-      m.appendChild(el('span', 'mut', o.sub));
+      var sb = el('span', 'mut');
+      if (o.fx && o.fx.length) sb.appendChild(rowcFx(o.fx)); // 12-24 案C：伸びる能力・銀貨の小さなアイコン
+      sb.appendChild(document.createTextNode(o.sub));
+      m.appendChild(sb);
       r.appendChild(m);
     } else r.appendChild(el('span', null, o.label));
     if (o.value !== undefined && o.value !== null && o.value !== '') r.appendChild(el('span', 'v' + (o.valueCls ? ' ' + o.valueCls : ''), o.value));
@@ -95,8 +100,42 @@
     if (o.extra) r.appendChild(o.extra);
     if (o.onClick && o.chevron !== false) r.appendChild(el('span', 'chev', '›'));
     g.appendChild(r);
+    if (ric) rowcArt(ric, o.ic); // 画面に入れてから絵を探す（まとめが読めていると、すぐ描くため）
     return r;
   }
+  /* ---- 12-24 案C 一覧を札に：行の左の小さな絵・伸びるもののアイコン。決まりは logic.js の W.rowc ----
+   * 今ある小さな絵（ic-*）はすぐ出す。まとめの絵（row:<名前> など）は visArt で探し、見つかるまでは CSS の代わりの丸（row-ph）のまま */
+  function rowcIcon(r, spec) {
+    var t = el('i', 'row-ic' + (spec.cls ? ' ' + spec.cls : ' vis-art' + (spec.ph ? ' row-ph' : '')));
+    t.setAttribute('aria-hidden', 'true');
+    r.appendChild(t);
+    r.classList.add('has-ic');
+    return t;
+  }
+  function rowcArt(t, spec) {
+    if (spec.keys && V) visArt(t, spec.keys, { fy: 0.5, small: true, ok: function () { t.classList.remove('row-ph'); } });
+  }
+  function rowcFx(fx) {
+    var s = el('span', 'row-fx');
+    s.setAttribute('role', 'img');
+    s.setAttribute('aria-label', W.rowc.effectsLabel(fx));
+    fx.forEach(function (x) { var i = icon(x.cls + ' row-fx-ic'); i.title = x.label; s.appendChild(i); });
+    return s;
+  }
+  // 行の絵の中身を変える値（志・職業・ギルド・勢力）
+  function rowcCtx() {
+    var o = state.open, ch = o && o.character, x = { path: ch ? ch.path : null };
+    if (o && o.prof) x.profId = o.prof.main || o.prof.side || null;
+    if (o && o.guild && o.guild.guildId) x.guildId = o.guild.guildId;
+    try { var cr = W.crafterOf(o); if (cr) x.crafterId = cr.profId; } catch (e) { /* なければ職業の絵 */ }
+    try {
+      var fv = state.c.s3 && state.c.s3.fac && W.factionsView ? W.factionsView(state.c.s3.fac, o, Date.now()) : null;
+      var mm = fv && fv.factions ? fv.factions.filter(function (f) { return f.member; })[0] : null;
+      if (mm) x.factionId = mm.id;
+    } catch (e) { /* なければ勢力の行の絵 */ }
+    return x;
+  }
+  function rowcIc(id, ctx) { return W.rowc ? W.rowc.icon(id, ctx) : null; }
   function textRow(g, when, text) {
     var r = el('div', 'li tall col');
     if (when) r.appendChild(el('span', 'when', when));
@@ -259,6 +298,9 @@
   function render() {
     var view = W.decideView(state);
     showOnly(view);
+    ebChapTrack(); // 12-24 案B：人生の区切り
+    fxEdgeRender(view === 'home' ? state.open : null); // 12-24 案D：状態のふち
+    if (view !== 'home' && rw && rw.cur) { rw.queue = []; rwClose(); } // 12-24 案A：ホームを離れたら結果の窓は閉じる
     if (view === 'error') $('error-text').textContent = state.openError || '';
     if (view === 'create') renderCreate();
     if (view === 'nextLife') renderNextLife();
@@ -541,6 +583,7 @@
     head.appendChild(el('h1', 'ttl2', h.title));
     head.appendChild(el('p', 'mut', h.sub));
     box.appendChild(head);
+    if (W.tomb && ebTomb(box, ch)) head.classList.add('has-tomb'); // 12-24 案B：墓碑（下の選択肢はそのまま）
     if (n.heirs === null) {
       if (!n.heirsTried && !state.acting) {
         n.heirsTried = true;
@@ -787,6 +830,7 @@
     vis.prevCh = { charId: ch.charId, rank: ch.rank ? { stage: ch.rank.stage, id: ch.rank.id } : null };
     vis.prevForm = form;
     if (fl) visBurst(fl === 'evolve' ? '姿が変わった' : '階級が上がった');
+    if (fl && W.rw) rwShow(W.rw.fromFlourish(fl, ch, o.evolution && o.evolution.form ? o.evolution.form.name : null)); // 12-24 案A：結果の窓
   }
   function visHudNum(id, k, v, same) {
     var x = $(id);
@@ -1022,6 +1066,7 @@
         Object.keys(d.vars).forEach(function (k) { st.setProperty(k, d.vars[k]); });
         var r = $('root'); if (r) r.classList.add('deco');
         deco.state = 'ready';
+        fxDecoKeys(d, img); // 12-24 案D・A：新しい飾りの絵（紙の目・ふちの茨・判子・銀貨）があれば使う
         setTimeout(decoFrames, 1200);
       };
       img.onerror = function () { deco.state = 'failed'; };
@@ -1033,6 +1078,13 @@
   function decoFrames() {
     var d = deco.d;
     if (!d) return;
+    // 12-24 画面の改善の絵：判子・銀貨・章の扉・リボン（ui_more.webp）。読めてから deco-k-<名前> を付ける（読めないときは CSS の代わりの見た目のまま）
+    var sp = V.decoSplit ? V.decoSplit(d) : null;
+    if (sp && sp.file && sp.late.length) {
+      var lim = new Image();
+      lim.onload = function () { var r = $('root'); if (r) sp.late.forEach(function (k) { r.classList.add(k.cls); }); };
+      lim.src = sp.file;
+    }
     Object.keys(d.frames).forEach(function (n) {
       var f = d.frames[n], im = new Image();
       im.onload = function () { document.documentElement.style.setProperty(f.v, f.url); var r = $('root'); if (r) r.classList.add(f.cls); };
@@ -1044,6 +1096,281 @@
     if (visRaf) visRaf(function () { visRaf(go); }); else go();
   }
   if (document.readyState === 'complete') decoAfterPaint(); else window.addEventListener('load', decoAfterPaint);
+  /* ===== 12-24 画面の質感と結果の窓（案D・A）ここから =====
+   * 案D：#fx-veil（紙の目と端の暗さ。押せない）と #fx-edge（体調が悪い・手配中・戦争中のふちの赤。決まりは W.fx.edge）。
+   * 案A：#result（結果の窓）。修行・依頼・塔・戦い・決闘・職業の昇格・階級・姿のあと。どこを押してもすぐ閉じる。
+   *   同じ種類の2回目からは短い版（小さく・1.2秒で閉じる・数え上げなし）。その他の「結果の窓を出す」で切ると今までのお知らせだけ。
+   *   中身の決まりは W.rw（logic.js）。見た目は style.css の「12-24 画面の質感と結果の窓」。サーバーの呼び出しとゲームの決まりは変えない
+   */
+  // 新しい飾りの絵があれば #root にクラスを付ける。紙の目はまとめ絵から1枚を切り出してくり返す（できないときは CSS の代わりの見た目のまま）
+  function fxDecoKeys(d, img) {
+    var r = $('root');
+    if (!r || !d || !d.keys) return;
+    var sp = V.decoSplit ? V.decoSplit(d) : { now: d.keys, late: [] }; // 12-24 画面の改善の絵：あとで読む絵（ui_more）のクラスは decoFrames で
+    sp.now.forEach(function (k) { if (!d.tiles[k.name]) r.classList.add(k.cls); });
+    Object.keys(d.tiles).forEach(function (n) {
+      var t = d.tiles[n];
+      try {
+        var cv = document.createElement('canvas');
+        cv.width = t.w; cv.height = t.h;
+        var cx = cv.getContext && cv.getContext('2d');
+        if (!cx) return;
+        cx.drawImage(img, t.x, t.y, t.w, t.h, 0, 0, t.w, t.h);
+        var url = cv.toDataURL('image/webp', 0.8);
+        if (typeof url !== 'string' || url.indexOf('data:image/') !== 0) return;
+        document.documentElement.style.setProperty(t.v, 'url("' + url + '")');
+        r.classList.add(t.cls);
+      } catch (e) { /* 切り出せないときは代わりの見た目のまま */ }
+    });
+  }
+  // ---- 案D：状態のふち ----
+  var fxSig = null;
+  function fxEdgeRender(o) {
+    var x = $('fx-edge');
+    if (!x || !W.fx) return;
+    var f = o ? W.fx.edge(o, Date.now()) : { on: false, cls: '' };
+    var sig = f.on ? f.cls : '';
+    if (sig === fxSig) return; // 同じなら付け直さない（脈をやり直さない）
+    fxSig = sig;
+    x.className = 'fx-edge' + (f.on ? ' ' + f.cls : '');
+    x.hidden = !f.on;
+  }
+  // ---- 案A：結果の窓 ----
+  var rw = { seen: {}, queue: [], cur: null, timer: null, on: null };
+  function rwPrefs() { return window.SeptinentPrefs || null; }
+  function rwOn() {
+    if (rw.on === null) { var p = rwPrefs(); rw.on = W.rw.prefOn(p ? p.get(W.rw.PREF_KEY) : null); }
+    return rw.on;
+  }
+  function rwSetOn(on) {
+    rw.on = !!on;
+    var p = rwPrefs(); if (p) p.set(W.rw.PREF_KEY, W.rw.prefRaw(rw.on));
+    if (!rw.on) { rw.queue = []; rwClose(); }
+  }
+  // 窓を出せたら true（出さないときは呼んだ側が今までのお知らせを出す）
+  function rwShow(win) {
+    if (!win || !W.rw || !$('result') || W.decideView(state) !== 'home') return false;
+    var mode = W.rw.mode(rw.seen, win.kind, rwOn());
+    if (mode === 'off') return false;
+    rw.seen = W.rw.seen(rw.seen, win.kind);
+    rw.queue.push({ win: win, mode: mode });
+    if (!rw.cur) rwNext();
+    return true;
+  }
+  function resultOr(win, text, kind) { if (!rwShow(win) && text) toast(text, kind); }
+  function rwNext() {
+    var it = rw.queue.shift();
+    rw.cur = it || null;
+    if (!it) return;
+    rwBuild(it.win, it.mode);
+  }
+  function rwClose() {
+    var x = $('result');
+    if (rw.timer) { clearTimeout(rw.timer); rw.timer = null; }
+    rw.cur = null;
+    if (x) { clear(x); x.hidden = true; x.className = 'rw'; }
+    if (rw.queue.length) rwNext();
+  }
+  function rwBuild(win, mode) {
+    var x = $('result'), full = mode === 'full';
+    clear(x);
+    x.className = 'rw rw-' + mode + ' rw-' + win.tone + ' rw-k-' + win.kind;
+    x.setAttribute('role', 'dialog');
+    x.setAttribute('aria-modal', 'false');
+    x.setAttribute('aria-labelledby', 'rw-title');
+    var panel = el('div', 'rw-panel');
+    panel.appendChild(el('div', 'rw-ink')).setAttribute('aria-hidden', 'true');
+    var crest = el('div', 'rw-crest rw-c-' + win.crest);
+    crest.setAttribute('aria-hidden', 'true');
+    crest.appendChild(el('span', 'rw-glyph', win.glyph));
+    panel.appendChild(crest);
+    var t = el('p', 'rw-title', win.title); t.id = 'rw-title';
+    panel.appendChild(t);
+    if (win.line) panel.appendChild(el('p', 'rw-line', win.line));
+    if (win.gains.length) {
+      var gl = el('ul', 'rw-gains');
+      win.gains.forEach(function (g) {
+        var li = el('li', 'rw-gain rw-g-' + g.id);
+        li.appendChild(el('span', 'rw-gl', g.label));
+        var v = el('span', 'rw-gv ' + (g.up ? 'up' : 'down'), g.text);
+        li.appendChild(v);
+        gl.appendChild(li);
+        if (full) rwCount(v, g);
+      });
+      panel.appendChild(gl);
+      if (full && win.gains.some(function (g) { return g.id === 'silver' && g.up; })) panel.appendChild(el('div', 'rw-coins')).setAttribute('aria-hidden', 'true');
+    }
+    if (win.items.length) panel.appendChild(el('p', 'rw-items', '手に入れた：' + win.items.join('・')));
+    if (full && (win.tone === 'great' || win.tone === 'good') && !visRM) {
+      var sp = el('div', 'rw-sparks'); sp.setAttribute('aria-hidden', 'true');
+      for (var i = 0; i < (win.tone === 'great' ? 10 : 5); i++) sp.appendChild(el('i', 'vis-spark s' + i));
+      panel.appendChild(sp);
+    }
+    if (full) panel.appendChild(el('p', 'rw-hint', '押すと閉じる'));
+    x.appendChild(panel);
+    x.hidden = false;
+    if (!full) rw.timer = setTimeout(rwClose, W.rw.SHORT_MS);
+  }
+  // 0 から増えた分まで数え上げる（帯の数の動きと同じ W.vis.tween。動きを減らす設定のときは最後の数だけ）
+  function rwCount(v, g) {
+    if (!V || !visRaf || visRM || typeof g.value !== 'number') return;
+    var t0 = null, delay = 260, fin = g.text;
+    v.textContent = W.fmtSigned(0, g.digits);
+    var step = function (ts) {
+      if (!v.isConnected) return;
+      if (t0 === null) t0 = ts + delay;
+      var k = Math.max(0, Math.min(1, (ts - t0) / 700));
+      v.textContent = k >= 1 ? fin : W.fmtSigned(V.tween(0, g.value, k), g.digits);
+      if (k < 1) visRaf(step);
+    };
+    visRaf(step);
+  }
+  (function () {
+    var x = $('result');
+    if (!x) return;
+    x.addEventListener('click', function (e) { e.preventDefault(); e.stopPropagation(); rwClose(); });
+    document.addEventListener('keydown', function (e) { if (rw.cur && (e.key === 'Escape' || e.key === 'Esc')) rwClose(); });
+  })();
+  /* ===== 12-24 画面の質感と結果の窓 ここまで ===== */
+  /* ===== 12-24 案E・B 強さで見た目が変わる・章と墓碑 ここから =====
+   * 案E：帯の左に丸い顔（自分の種族・性別・年齢の立ち絵）。縁は階級の5段（W.tier）。段が上がると判子を押すように光る。表紙の階級・称号の札も段の色。
+   * 案B：前の返事と今の返事のキャラを比べて人生の区切り（W.chap）が分かったら、上の演出の場所に章の札。同じキャラの同じ区切りは1回だけ（開いている間覚える）。
+   *   亡くなったあとの画面の選択肢の上に墓碑（W.tomb）。称号は title_list を読んであればその人生の分、なければ open の塔の称号。サーバーの呼び出しは足さない。
+   *   見た目は style.css の「12-24 強さの縁・章の札・墓碑（案E・B）」
+   */
+  var eb = { face: null, chapPrev: null, chapOpen: null, seen: {}, queue: [], cur: null, t: null };
+  var EB_FACE_PX = 34; // 帯の丸い顔の大きさ（style.css の .hud-face と同じ）
+  // 立ち絵（3列×2行）の顔のあたりを丸の中に出す
+  function ebPortrait(box, sp, px) {
+    if (!box) return;
+    if (!sp) { box.style.backgroundImage = ''; box.classList.add('no-art'); return; }
+    var fw = px * 1.9, fh = fw * 1.5;
+    box.classList.remove('no-art');
+    box.style.backgroundImage = artVar(sp.src);
+    box.style.backgroundSize = Math.round(fw * 3) + 'px ' + Math.round(fh * 2) + 'px';
+    box.style.backgroundPosition = Math.round(-(sp.col * fw + (fw - px) / 2)) + 'px ' + Math.round(-(sp.row * fh + fh * 0.07)) + 'px';
+  }
+  function ebTierCls(x, t) {
+    for (var i = 1; i <= W.tier.COUNT; i++) x.classList.toggle('tier-' + i, i === t);
+  }
+  function ebHudFace(o) {
+    var f = $('hud-face');
+    if (!f || !W.tier) return;
+    var ch = o && o.character, v = ch ? W.tier.view(E, ch) : null;
+    f.hidden = !v;
+    if (!v) { eb.face = null; return; }
+    var prev = eb.face;
+    eb.face = { charId: v.charId, tier: v.tier, src: v.sprite ? v.sprite.src + v.sprite.col + v.sprite.row : '' };
+    ebTierCls(f, v.tier);
+    f.setAttribute('aria-label', v.label);
+    f.title = v.label;
+    if (!prev || prev.src !== eb.face.src || prev.charId !== v.charId) ebPortrait(f.firstElementChild, v.sprite, EB_FACE_PX);
+    if (W.tier.rose(prev, eb.face) && !visRM) {
+      f.classList.remove('tier-up'); void f.offsetWidth; f.classList.add('tier-up');
+      setTimeout(function () { f.classList.remove('tier-up'); }, 1400);
+    }
+  }
+  // 返事が変わったら区切りを調べて、出していない章を並べる（亡くなったあとの画面は墓碑が受け持つので、終章は札にしない）
+  function ebChapTrack() {
+    if (!W.chap) return;
+    var o = state.open, ch = o && o.character;
+    if (o === eb.chapOpen) return;
+    eb.chapOpen = o;
+    if (!ch) return;
+    var q = W.chap.queue(E, eb.chapPrev, ch, eb.seen);
+    eb.chapPrev = W.chap.snap(ch);
+    q.forEach(function (c) {
+      eb.seen[c.key] = true;
+      if (c.kind !== 'death') eb.queue.push(c);
+    });
+  }
+  function ebChapClose() {
+    clearTimeout(eb.t);
+    var x = $('chap-card');
+    if (x) x.hidden = true;
+    eb.cur = null;
+    if (eb.queue.length) setTimeout(ebChapShow, visRM ? 0 : 260);
+  }
+  // 上の演出の場所に章の札を出す（ホームの画面のときだけ）。押すとすぐ閉じる
+  function ebChapShow() {
+    if (eb.cur || !eb.queue.length) return;
+    var home = $('view-home'), stage = home ? home.querySelector('.stage') : null;
+    if (!stage || home.hidden) return;
+    var c = eb.queue.shift(), x = $('chap-card');
+    if (!x) {
+      x = el('div', 'chap-card');
+      x.id = 'chap-card';
+      x.setAttribute('role', 'status');
+      x.setAttribute('aria-live', 'polite');
+      x.addEventListener('click', ebChapClose);
+      stage.appendChild(x);
+    }
+    clear(x);
+    x.className = 'chap-card chap-k-' + c.kind;
+    var door = el('div', 'chap-door');
+    door.appendChild(el('span', 'chap-num', c.num));
+    door.appendChild(el('span', 'chap-title', c.title));
+    door.appendChild(el('span', 'chap-line', c.line));
+    if (c.when) door.appendChild(el('span', 'chap-when', c.when));
+    x.appendChild(door);
+    x.setAttribute('aria-label', c.head + '。' + c.line);
+    x.hidden = false;
+    eb.cur = c;
+    clearTimeout(eb.t);
+    eb.t = setTimeout(ebChapClose, W.chap.SHOW_MS);
+  }
+  // 墓碑（亡くなったあとの画面の上）
+  function ebTomb(box, ch) {
+    var listRes = state.c && state.c.s4 ? state.c.s4.titles || null : null;
+    var v = W.tomb.view(E, ch, state.open, listRes);
+    if (!v) return false;
+    var t = el('section', 'tomb ' + v.tierCls);
+    t.setAttribute('aria-label', '墓碑：' + v.name);
+    var face = el('div', 'tomb-face');
+    if (v.chapter) face.appendChild(el('p', 'tomb-chap', v.chapter.num + '　' + v.chapter.title));
+    var por = el('div', 'tomb-por ' + v.tierCls);
+    por.setAttribute('aria-hidden', 'true');
+    var pimg = el('span', 'tomb-por-img');
+    por.appendChild(pimg);
+    face.appendChild(por);
+    face.appendChild(el('h1', 'tomb-name', v.name));
+    face.appendChild(el('p', 'tomb-who', v.who));
+    if (v.spanText) face.appendChild(el('p', 'tomb-span', v.spanText));
+    face.appendChild(el('p', 'tomb-age', [v.ageText, v.causeText ? v.causeText + '世を去る' : ''].filter(Boolean).join('・')));
+    if (v.rankText) face.appendChild(el('p', 'tomb-rank ' + v.tierCls, v.rankText));
+    if (v.abilities.length) {
+      var ab = el('ul', 'tomb-abl');
+      ab.setAttribute('aria-label', '秀でた能力');
+      v.abilities.forEach(function (a) {
+        var li = el('li', 'tomb-ab');
+        if (a.icon) li.appendChild(icon(a.icon + ' tomb-ab-ic'));
+        li.appendChild(el('span', 'tomb-ab-n', a.name));
+        li.appendChild(el('span', 'tomb-ab-s', a.stageName));
+        ab.appendChild(li);
+      });
+      face.appendChild(ab);
+    }
+    if (v.feats.length) face.appendChild(el('p', 'tomb-feats', v.feats.join('・')));
+    if (v.titles.length) {
+      var rl = el('ul', 'tomb-ribbons');
+      rl.setAttribute('aria-label', '称号');
+      v.titles.forEach(function (tt) {
+        var li = el('li', 'rb ' + tt.cls);
+        li.title = tt.name + '（' + tt.ribbonName + '）';
+        li.appendChild(icon('rb-medal'));
+        li.appendChild(el('span', 'rb-name', tt.short || tt.name));
+        rl.appendChild(li);
+      });
+      face.appendChild(rl);
+      if (v.titleNote) face.appendChild(el('p', 'tomb-note', v.titleNote));
+    }
+    t.appendChild(face);
+    box.appendChild(t);
+    var px = 72;
+    if (v.sprite) ebPortrait(pimg, v.sprite, px); else pimg.classList.add('no-art');
+    return true;
+  }
+  /* ===== 12-24 案E・B ここまで ===== */
   // チャットの窓：紙と羽ペンの背景（暗く敷く）
   function decoChatBg() {
     var ch = $('chat');
@@ -1086,6 +1413,7 @@
     renderTabs();
     renderScroll();
     visAfterApp(); // 12-24 見た目の強化
+    ebChapShow(); // 12-24 案B：章の札
     if (state.ceremonyPending) {
       state.ceremonyPending = false;
       var items = W.pendingItems(state.open, Date.now());
@@ -1168,7 +1496,8 @@
     if (!on) return;
     clear(card);
     var o = state.open, badges = el('div', 'cover-badges');
-    badges.appendChild(el('span', 'pill strong', '階級 ' + (ch.rank ? ch.rank.name : '—')));
+    var tierC = W.tier ? ' tier-pill tier-' + W.tier.of(ch.rank) : ''; // 12-24 案E：階級・称号の札を強さの縁の色に
+    badges.appendChild(el('span', 'pill strong' + tierC, '階級 ' + (ch.rank ? ch.rank.name : '—')));
     if (ch.path) {
       var pp = el('span', 'pill plain icon-pill');
       var pIcon = W.pathIconClass(ch.path);
@@ -1180,7 +1509,7 @@
     // 12-20 本人「名前は上部の表示で」「上部を整理」：名前の札はやめ、種族・性別・年齢だけ小さな札に。大陸は大陸の札、暦は左上
     badges.appendChild(el('span', 'pill plain', [W.raceNameOf(E, ch.race), W.sexName(ch.sex), W.fmtInt(ch.age) + '歳'].join('・')));
     var tp4 = W.s4 ? W.s4.titlePill(o) : null; // 12-24 段階④：付けている称号（押すと称号の一覧）
-    if (tp4) { var tb4 = el('button', 'pill strong cover-title', '称号 ' + tp4); tb4.type = 'button'; tb4.addEventListener('click', function () { go('titles'); }); badges.appendChild(tb4); }
+    if (tp4) { var tb4 = el('button', 'pill strong cover-title' + tierC, '称号 ' + tp4); tb4.type = 'button'; tb4.addEventListener('click', function () { go('titles'); }); badges.appendChild(tb4); }
     card.appendChild(badges);
   }
   function renderBar() {
@@ -1204,6 +1533,7 @@
     var ap = W.liveActionPoints(o.status, Date.now());
     $('bar-ap').textContent = ap ? '行動力 ' + ap.points : '';
     hudMarksRender(o); // 12-24 帯の印（仮）
+    ebHudFace(o); // 12-24 案E：帯の丸い顔と強さの縁
   }
   /* ===== 12-24 帯の印（仮）ここから =====（screens-needed.md 0-2。本人の確認待ち）
    * 手配度1以上：名前の横に「手配」→ 懸賞金と手配書。戦争中・もうすぐ戦争：帯の下に細い帯 → 戦争の様子。正体が知られた：帯のふちを赤く＋短い一行。
@@ -1482,50 +1812,53 @@
     meter.appendChild(fill);
     top.appendChild(meter);
     // 12-20 戦いタブ：狩り・大陸の主・腕試し・塔・作戦は「戦い」タブへ移した
-    var stv = W.starterView(o);
+    var stv = W.starterView(o), rc = rowcCtx(); // 12-24 案C：行の左の絵と札の枠
     sec(box, '行う');
-    var g = grp(box);
-    row(g, { label: '修行', value: lists.train.length ? lists.train[lists.train.length - 1].name + (lists.train.length > 1 ? 'ほか' : '') : 'なし', onClick: function () { go('train'); } });
-    row(g, { label: '依頼', value: lists.request.length + '件', onClick: function () { go('request'); } });
-    if (stv) row(g, { label: '始めたばかりの依頼', pill: String(stv.quests.length), onClick: function () { go('starter'); } });
+    var g = grp(box, 'cardg');
+    row(g, { ic: rowcIc('act.train', rc), label: '修行', value: lists.train.length ? lists.train[lists.train.length - 1].name + (lists.train.length > 1 ? 'ほか' : '') : 'なし', onClick: function () { go('train'); } });
+    row(g, { ic: rowcIc('act.request', rc), label: '依頼', value: lists.request.length + '件', onClick: function () { go('request'); } });
+    if (stv) row(g, { ic: rowcIc('act.starter', rc), label: '始めたばかりの依頼', pill: String(stv.quests.length), onClick: function () { go('starter'); } });
     // 12-20 段階③ まとまり①：職業・旅（古い返事には出さない）
     if (W.hasStage3(o)) {
       sec(box, '暮らし');
-      var gS3 = grp(box), pq = W.profQuestPending(o);
-      row(gS3, { label: '職業', pill: pq ? '昇格の依頼' : null, value: pq ? null : W.profRowValue(o, s3c().profs), onClick: function () { go('profs'); } });
-      row(gS3, { label: '旅と通行証', value: W.travelRowValue(o), onClick: function () { go('travel'); } });
+      var gS3 = grp(box, 'cardg'), pq = W.profQuestPending(o);
+      row(gS3, { ic: rowcIc('act.profs', rc), label: '職業', pill: pq ? '昇格の依頼' : null, value: pq ? null : W.profRowValue(o, s3c().profs), onClick: function () { go('profs'); } });
+      row(gS3, { ic: rowcIc('act.travel', rc), label: '旅と通行証', value: W.travelRowValue(o), onClick: function () { go('travel'); } });
     }
     // 12-23 段階③ まとまり②：市場・トレード（古い返事には出さない）
     if (W.hasStage3B(o)) {
       sec(box, '商い');
-      var gS3b = grp(box);
-      row(gS3b, { label: '市場', value: W.marketRowValue(s3c().mkt), onClick: function () { go('market'); } });
-      row(gS3b, { label: 'トレード', pill: W.tradeRowPill(o, s3c().tradesWaiting), onClick: function () { go('trades'); } });
+      var gS3b = grp(box, 'cardg');
+      row(gS3b, { ic: rowcIc('act.market', rc), label: '市場', value: W.marketRowValue(s3c().mkt), onClick: function () { go('market'); } });
+      row(gS3b, { ic: rowcIc('act.trades', rc), label: 'トレード', pill: W.tradeRowPill(o, s3c().tradesWaiting), onClick: function () { go('trades'); } });
     }
     // 12-23 段階③ まとまり③④：勢力・手配書（古い返事には出さない）
     if (W.hasStage3C(o)) {
       sec(box, '勢力');
-      var gS3c = grp(box);
-      row(gS3c, { label: '勢力', value: W.factionRowValue(o), onClick: function () { go('factions'); } });
-      row(gS3c, { label: '懸賞金と手配書', value: W.wantedRowValue(o), onClick: function () { go('wanted'); } });
+      var gS3c = grp(box, 'cardg');
+      row(gS3c, { ic: rowcIc('act.factions', rc), label: '勢力', value: W.factionRowValue(o), onClick: function () { go('factions'); } });
+      row(gS3c, { ic: rowcIc('act.wanted', rc), label: '懸賞金と手配書', value: W.wantedRowValue(o), onClick: function () { go('wanted'); } });
     }
     sec(box, '留守のあいだ');
-    var g2 = grp(box);
-    row(g2, { label: '方針', value: W.policyText(E, (o.status && o.status.policy) || ch.policy), onClick: function () { go('policy'); } });
+    var g2 = grp(box, 'cardg');
+    row(g2, { ic: rowcIc('act.policy', rc), label: '方針', value: W.policyText(E, (o.status && o.status.policy) || ch.policy), onClick: function () { go('policy'); } });
     if (!ch.path) note(box, '成人の儀で志を選ぶと、志ごとの修行・依頼・方針が増えます。');
   }
   function doSpend(policyId, page) {
     act('spend_action', { policyId: policyId }, {
-      done: function (r) { var t = W.actionResultText(E, r.result && r.result.action); state.c.lastResult[page] = '前回：' + t; toast(t); }
+      done: function (r) { var t = W.actionResultText(E, r.result && r.result.action); state.c.lastResult[page] = '前回：' + t; resultOr(W.rw.fromAction(E, r.result && r.result.action), t); } // 12-24 案A：結果の窓
     });
   }
   function renderActionList(box, kind, page, verb) {
     var o = state.open, ap = apNow(), list = W.actionLists(E, o.status)[kind];
-    sec(box, '1回で行動力1（今 ' + ap.points + '）');
-    var g = grp(box);
+    var hs = sec(box, '1回で行動力1（今 ' + ap.points + '）');
+    hs.insertBefore(icon('ic ic-stamina sec-ic'), hs.firstChild); // 12-24 案C：行動力のアイコン
+    var g = grp(box, 'cardg');
     if (!list.length) row(g, { label: '今の志で選べるものはありません' });
     list.forEach(function (x) {
-      row(g, { label: x.name, sub: x.note, tall: true, extra: miniBtn(verb, function () { doSpend(x.id, page); }, true) });
+      // 12-24 案C：左に志の道の絵、説明の前に伸びやすい能力・銀貨のアイコン（わからないものは出さない）
+      row(g, { ic: W.rowc ? W.rowc.itemIcon(E, x) : null, fx: W.rowc ? W.rowc.effects(E, x) : null, label: x.name, sub: x.note, tall: true,
+        extra: miniBtn(verb, function () { doSpend(x.id, page); }, true) });
     });
     if (state.c.lastResult[page]) note(box, state.c.lastResult[page]);
     if (ap.points < 1) note(box, '行動力がありません。10分に1回戻ります。');
@@ -1611,18 +1944,19 @@
   function renderFamRoot(box) {
     var ch = state.open.character, sp = W.spouseView(E, ch), kids = W.childrenView(E, ch);
     var received = (ch.proposals || []).filter(function (p) { return p.direction === 'received'; }).length;
+    var rc = rowcCtx(); // 12-24 案C
     sec(box, '家族');
-    var g = grp(box);
-    row(g, { label: '配偶者', value: sp ? sp.name : 'いない', onClick: function () { go('spouse'); } });
-    row(g, { label: '子ども', value: kids.count + '人', onClick: function () { go('kids'); } });
-    if (W.s4 && W.s4.hasStage4(state.open)) row(g, { label: 'アルバム', value: W.s4.familyRowValue(state.open), onClick: function () { go('album'); } }); // 12-24 段階④
+    var g = grp(box, 'cardg');
+    row(g, { ic: rowcIc('fam.spouse', rc), label: '配偶者', value: sp ? sp.name : 'いない', onClick: function () { go('spouse'); } });
+    row(g, { ic: rowcIc('fam.kids', rc), label: '子ども', value: kids.count + '人', onClick: function () { go('kids'); } });
+    if (W.s4 && W.s4.hasStage4(state.open)) row(g, { ic: rowcIc('fam.album', rc), label: 'アルバム', value: W.s4.familyRowValue(state.open), onClick: function () { go('album'); } }); // 12-24 段階④
     sec(box, '出会い');
-    var g2 = grp(box);
-    row(g2, { label: '相手募集中の掲示板', value: received ? null : (ch.onBoard ? '載せている' : ''), pill: received ? '申し込み' + received : null, onClick: function () { go('board'); } });
-    row(g2, { label: W.continentNameOf(E, ch.continent) + 'の人々', value: state.c.npcs ? state.c.npcs.length + '人' : '', onClick: function () { go('npcs'); } });
+    var g2 = grp(box, 'cardg');
+    row(g2, { ic: rowcIc('fam.board', rc), label: '相手募集中の掲示板', value: received ? null : (ch.onBoard ? '載せている' : ''), pill: received ? '申し込み' + received : null, onClick: function () { go('board'); } });
+    row(g2, { ic: rowcIc('fam.npcs', rc), label: W.continentNameOf(E, ch.continent) + 'の人々', value: state.c.npcs ? state.c.npcs.length + '人' : '', onClick: function () { go('npcs'); } });
     sec(box, '設定');
-    var g3 = grp(box);
-    row(g3, { label: '家族の設定', value: '自動の結婚 ' + (ch.autoMarry ? 'オン' : 'オフ'), onClick: function () { go('famSettings'); } });
+    var g3 = grp(box, 'cardg');
+    row(g3, { ic: rowcIc('fam.settings', rc), label: '家族の設定', value: '自動の結婚 ' + (ch.autoMarry ? 'オン' : 'オフ'), onClick: function () { go('famSettings'); } });
   }
   function renderSpouse(box) {
     var ch = state.open.character, sp = W.spouseView(E, ch);
@@ -1903,22 +2237,27 @@
   /* ---------- その他 ---------- */
   function renderMoreRoot(box) {
     var o = state.open, ch = o.character;
+    var rc = rowcCtx(); // 12-24 案C
     sec(box, 'アカウント');
-    var g = grp(box);
-    row(g, { label: '名前', value: o.player.display });
-    row(g, { label: '通知', value: 'まだ', onClick: function () { go('notify'); } });
-    row(g, { label: '死後の設定', value: W.afterDeathText(E, ch.afterDeath), onClick: function () { go('afterDeath'); } });
+    var g = grp(box, 'cardg');
+    row(g, { ic: rowcIc('more.name', rc), label: '名前', value: o.player.display });
+    row(g, { ic: rowcIc('more.notify', rc), label: '通知', value: 'まだ', onClick: function () { go('notify'); } });
+    row(g, { ic: rowcIc('more.afterDeath', rc), label: '死後の設定', value: W.afterDeathText(E, ch.afterDeath), onClick: function () { go('afterDeath'); } });
     // 12-20 段階② バッチ3：ギルド（古いサーバーには出さない）
     var gr = W.guildRowValue(o);
-    if (gr !== null) row(g, { label: 'ギルド', value: gr, onClick: function () { go('guilds'); } });
+    if (gr !== null) row(g, { ic: rowcIc('more.guilds', rc), label: 'ギルド', value: gr, onClick: function () { go('guilds'); } });
     var gvS3 = W.govRowValue(o); // 12-20 段階③ まとまり①：入っているギルドの治め方
-    if (gvS3 !== null) row(g, { label: 'ギルドの治め方', value: gvS3, onClick: function () { go('guildGov'); } });
-    if (W.hasStage3B(o)) row(g, { label: '競り', value: W.auctionRowValue(s3c().auc), onClick: function () { go('auctions'); } }); // 12-23 段階③ まとまり②
+    if (gvS3 !== null) row(g, { ic: rowcIc('more.guildGov', rc), label: 'ギルドの治め方', value: gvS3, onClick: function () { go('guildGov'); } });
+    if (W.hasStage3B(o)) row(g, { ic: rowcIc('more.auctions', rc), label: '競り', value: W.auctionRowValue(s3c().auc), onClick: function () { go('auctions'); } }); // 12-23 段階③ まとまり②
     if (W.s4 && W.s4.hasStage4(o)) { // 12-24 段階④：ランキング・年代記
-      row(g, { label: 'ランキング', value: W.s4.rankingRowValue(o), onClick: function () { go('rankings'); } });
-      if (W.hasStage3(o)) row(g, { label: '世界の年代記', onClick: function () { go('chronicle'); } });
+      row(g, { ic: rowcIc('more.rankings', rc), label: 'ランキング', value: W.s4.rankingRowValue(o), onClick: function () { go('rankings'); } });
+      if (W.hasStage3(o)) row(g, { ic: rowcIc('more.chronicle', rc), label: '世界の年代記', onClick: function () { go('chronicle'); } });
     }
-    row(g, { label: 'ブロックした人', value: state.c.blocks ? state.c.blocks.length + '人' : '', onClick: function () { go('blocks'); } });
+    row(g, { ic: rowcIc('more.blocks', rc), label: 'ブロックした人', value: state.c.blocks ? state.c.blocks.length + '人' : '', onClick: function () { go('blocks'); } });
+    // 12-24 案A：結果の窓を出す・出さない（端末に残す。切ると今までどおり上のお知らせだけ）
+    row(g, { ic: rowcIc('more.resultWindow', rc), label: '結果の窓を出す', value: rwOn() ? '出す' : '出さない', onClick: function () {
+      rwSetOn(!rwOn()); renderScroll(); toast(rwOn() ? '行動のあとに結果の窓を出します' : '結果の窓を出さず、上のお知らせだけにします');
+    } });
     row(g, { label: 'ログアウト', danger: true, chevron: false, onClick: logout });
   }
   // ブロックした人の一覧と解除（工程10：block_list と unblock の display）
@@ -2078,7 +2417,7 @@
         var a = r.result && r.result.action, h = a && a.hunts && a.hunts[0];
         var bl = h ? W.battleResultLines('hunt', h, E) : null;
         state.c.lastBattle.hunt = bl;
-        toast(bl ? bl.summary : W.actionResultText(E, a));
+        resultOr(W.rw.fromAction(E, a), bl ? bl.summary : W.actionResultText(E, a)); // 12-24 案A：結果の窓
       } });
     }, 'pri');
     b2.disabled = state.acting || !hv.canHunt || ap.points < 1;
@@ -2108,7 +2447,7 @@
       act('challenge_boss', {}, { done: function (r) {
         var bl = W.battleResultLines('boss', r.result && r.result.boss, E);
         state.c.lastBattle.boss = bl;
-        if (bl) toast(bl.summary);
+        if (bl) resultOr(W.rw.fromBattle(bl, r.result && r.result.boss), bl.summary); // 12-24 案A：結果の窓
       } });
     }, 'pri');
     b.disabled = state.acting || !bv.present || ap.points < 1 || !!(hv && !hv.canHunt);
@@ -2132,7 +2471,7 @@
         act('spar_knight', { rank: k.rank }, { done: function (r) {
           var bl = W.battleResultLines('spar', r.result && r.result.spar, E);
           state.c.lastBattle.spar = bl;
-          if (bl) toast(bl.summary);
+          if (bl) resultOr(W.rw.fromBattle(bl, r.result && r.result.spar), bl.summary); // 12-24 案A：結果の窓
         } });
       }, k.rank === 1);
       b.disabled = state.acting || ap.points < 1 || !!(hv && !hv.canHunt);
@@ -2714,33 +3053,34 @@
     hero.appendChild(plate);
     box.appendChild(hero);
 
+    var rc = rowcCtx(); // 12-24 案C
     sec(box, '戦う');
-    var g = grp(box);
-    if (hv) row(g, { label: '狩り', value: hv.canHunt ? (hv.autoName ? 'おまかせは' + hv.autoName : '') : '今は戦えない', onClick: function () { go('hunt'); } });
-    if (bv) row(g, { label: '大陸の主', value: bv.present ? bv.name : '留守（' + (bv.yearsLeft === null ? '—' : 'あと' + bv.yearsLeft + '年') + '）', onClick: function () { go('boss'); } });
-    if (hv) row(g, { label: '騎士団の腕試し', value: '死なない', onClick: function () { go('spar'); } });
-    if (tv) row(g, { label: tv.name, value: tv.canClimb ? (tv.next ? '次は' + tv.next + '階・' + tv.percent + '%' : '最上階') : '今は登れない', onClick: function () { go('tower'); } });
-    if (W.hasStage3B(o)) row(g, { label: '塔の争い', value: W.towerWarRowValue(o, Date.now()), onClick: function () { go('towerWar'); } }); // 12-23 段階③ まとまり②
-    if (W.hasStage3C(o) && W.canRaidOf(o)) row(g, { label: '襲撃', value: '同じ大陸の人', onClick: function () { go('raid'); } }); // 12-23 段階③ まとまり③④
-    if (W.hasStage3D(o) && o.war) row(g, { label: '戦争の様子', value: W.warRowValue(o, Date.now()), onClick: function () { go('war'); } }); // 12-23 段階③ まとまり③④
-    if (W.hasStage3D(o) && o.tournament) row(g, { label: '闘技大会', value: W.tournRowValue(o, Date.now()), onClick: function () { go('tournament'); } }); // 12-23 段階③ まとまり③④
-    if (dv) row(g, { label: '決闘', value: dv.todayText || '', onClick: function () { go('duel'); } });
+    var g = grp(box, 'cardg');
+    if (hv) row(g, { ic: rowcIc('battle.hunt', rc), label: '狩り', value: hv.canHunt ? (hv.autoName ? 'おまかせは' + hv.autoName : '') : '今は戦えない', onClick: function () { go('hunt'); } });
+    if (bv) row(g, { ic: rowcIc('battle.boss', rc), label: '大陸の主', value: bv.present ? bv.name : '留守（' + (bv.yearsLeft === null ? '—' : 'あと' + bv.yearsLeft + '年') + '）', onClick: function () { go('boss'); } });
+    if (hv) row(g, { ic: rowcIc('battle.spar', rc), label: '騎士団の腕試し', value: '死なない', onClick: function () { go('spar'); } });
+    if (tv) row(g, { ic: rowcIc('battle.tower', rc), label: tv.name, value: tv.canClimb ? (tv.next ? '次は' + tv.next + '階・' + tv.percent + '%' : '最上階') : '今は登れない', onClick: function () { go('tower'); } });
+    if (W.hasStage3B(o)) row(g, { ic: rowcIc('battle.towerWar', rc), label: '塔の争い', value: W.towerWarRowValue(o, Date.now()), onClick: function () { go('towerWar'); } }); // 12-23 段階③ まとまり②
+    if (W.hasStage3C(o) && W.canRaidOf(o)) row(g, { ic: rowcIc('battle.raid', rc), label: '襲撃', value: '同じ大陸の人', onClick: function () { go('raid'); } }); // 12-23 段階③ まとまり③④
+    if (W.hasStage3D(o) && o.war) row(g, { ic: rowcIc('battle.war', rc), label: '戦争の様子', value: W.warRowValue(o, Date.now()), onClick: function () { go('war'); } }); // 12-23 段階③ まとまり③④
+    if (W.hasStage3D(o) && o.tournament) row(g, { ic: rowcIc('battle.tournament', rc), label: '闘技大会', value: W.tournRowValue(o, Date.now()), onClick: function () { go('tournament'); } }); // 12-23 段階③ まとまり③④
+    if (dv) row(g, { ic: rowcIc('battle.duel', rc), label: '決闘', value: dv.todayText || '', onClick: function () { go('duel'); } });
     if (!hv && !bv && !tv && !dv) row(g, { label: '今は戦える場所の情報がありません' });
     if (sv || gv || scv) {
       sec(box, '備え');
-      var g2 = grp(box);
-      if (sv) row(g2, { label: '作戦', value: sv.text, onClick: function () { go('strategy'); } });
-      if (gv) row(g2, { label: '装備と持ち物', value: '着けている ' + gv.wornCount + '/4・持ち物 ' + gv.bagText, onClick: function () { go('gear'); } });
-      if (W.hasStage3B(o) && W.crafterOf(o)) row(g2, { label: '作る', value: W.crafterOf(o).profName, onClick: function () { go('craft'); } }); // 12-23 段階③ まとまり②
-      if (W.hasStage3C(o)) row(g2, { label: '護衛', value: W.guardRowValue(o, Date.now()), onClick: function () { go('guards'); } }); // 12-23 段階③ まとまり③④
-      if (scv) row(g2, { label: '流派と技', value: scv.summary, onClick: function () { go('schools'); } });
-      if (scv) row(g2, { label: '師匠と弟子', pill: pills.masters, value: pills.masters ? null : (scv.hasMaster.martial || scv.hasMaster.magic ? '師匠あり' : ''), onClick: function () { go('masters'); } });
+      var g2 = grp(box, 'cardg');
+      if (sv) row(g2, { ic: rowcIc('battle.strategy', rc), label: '作戦', value: sv.text, onClick: function () { go('strategy'); } });
+      if (gv) row(g2, { ic: rowcIc('battle.gear', rc), label: '装備と持ち物', value: '着けている ' + gv.wornCount + '/4・持ち物 ' + gv.bagText, onClick: function () { go('gear'); } });
+      if (W.hasStage3B(o) && W.crafterOf(o)) row(g2, { ic: rowcIc('battle.craft', rc), label: '作る', value: W.crafterOf(o).profName, onClick: function () { go('craft'); } }); // 12-23 段階③ まとまり②
+      if (W.hasStage3C(o)) row(g2, { ic: rowcIc('battle.guards', rc), label: '護衛', value: W.guardRowValue(o, Date.now()), onClick: function () { go('guards'); } }); // 12-23 段階③ まとまり③④
+      if (scv) row(g2, { ic: rowcIc('battle.schools', rc), label: '流派と技', value: scv.summary, onClick: function () { go('schools'); } });
+      if (scv) row(g2, { ic: rowcIc('battle.masters', rc), label: '師匠と弟子', pill: pills.masters, value: pills.masters ? null : (scv.hasMaster.martial || scv.hasMaster.magic ? '師匠あり' : ''), onClick: function () { go('masters'); } });
     }
     if (dv) {
       sec(box, '記録');
-      var g3 = grp(box);
-      row(g3, { label: '決闘の記録', value: dv.recordText, onClick: function () { go('duelHistory'); } });
-      if (W.hasStage3C(o)) row(g3, { label: '襲撃などの記録', onClick: function () { go('raidHistory'); } }); // 12-23 段階③ まとまり③④
+      var g3 = grp(box, 'cardg');
+      row(g3, { ic: rowcIc('battle.duelHistory', rc), label: '決闘の記録', value: dv.recordText, onClick: function () { go('duelHistory'); } });
+      if (W.hasStage3C(o)) row(g3, { ic: rowcIc('battle.raidHistory', rc), label: '襲撃などの記録', onClick: function () { go('raidHistory'); } }); // 12-23 段階③ まとまり③④
     }
     if (!sm.stage2) later(box, '狩り・大陸の主・決闘・装備・流派は、段階②のサーバーで使えるようになります。');
   }
@@ -2846,7 +3186,7 @@
             done: function (r) {
               var rv = W.duelResultView(r.result && r.result.duel);
               c.lastBattle.duel = rv;
-              if (rv) toast(rv.summary);
+              if (rv) resultOr(W.rw.fromBattle(rv, r.result && r.result.duel), rv.summary); // 12-24 案A：結果の窓
               setTimeout(duelLoadPreview, 0); // 見込みを読み直す（体調・相手の守りが変わる）
             },
             fail: function (e) { toast(duelErr(e), 'error'); }
@@ -3083,7 +3423,10 @@
     else run();
   }
   function profQuestAnswer(accept) {
-    s3Do('prof_quest', { accept: accept }, function (r) { return r.result && r.result.text ? String(r.result.text) : (accept ? '昇格の依頼を受けました' : '昇格の依頼を見送りました'); },
+    s3Do('prof_quest', { accept: accept }, function (r) {
+      var t = r.result && r.result.text ? String(r.result.text) : (accept ? '昇格の依頼を受けました' : '昇格の依頼を見送りました');
+      return rwShow(W.rw.fromProfQuest(r, accept)) ? null : t; // 12-24 案A：結果の窓（出せたらお知らせは出さない）
+    },
       function (r) { if (r.prof) s3c().profs = r.prof; });
   }
   function renderProfs(box) {

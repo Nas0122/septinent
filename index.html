@@ -23,6 +23,7 @@
   <script src="lib/inheritance.js" defer></script>
   <script src="lib/engine.js" defer></script>
   <script src="logic.js" defer></script>
+  <script src="prefs.js" defer></script>
   <script src="app.js" defer></script>
 </head>
 <body>
@@ -120,6 +121,8 @@
   <section id="view-home" class="app" hidden>
     <!-- 12-20 いちばん上に固定の帯：名前・銀貨・戦力・チャット -->
     <header class="hud" aria-label="キャラの情報">
+      <!-- 12-24 案E：自分の丸い顔。縁は階級の5段（app.js ebHudFace） -->
+      <span id="hud-face" class="hud-face tier-1" role="img" aria-label="階級" hidden><span class="hud-face-img"></span></span>
       <span id="hud-name" class="hud-name"></span>
       <span class="hud-stat"><span class="hud-ic hud-ic-silver" aria-hidden="true"></span><span class="hud-lb">銀貨</span><b id="hud-silver"></b></span>
       <span class="hud-stat"><span class="ic ic-path-martial hud-ic" aria-hidden="true"></span><span class="hud-lb">戦力</span><b id="hud-power"></b></span>
@@ -197,6 +200,12 @@
       <button type="submit" id="btn-chat-send" class="btn pri mini">送る</button>
     </form>
   </div>
+
+  <!-- 12-24 結果の窓（案A：修行・依頼・戦いなどのあと。どこを押しても閉じる。中身は app.js が入れる） -->
+  <div id="result" class="rw" hidden></div>
+  <!-- 12-24 画面の質感（案D：紙の目と端の暗さ）と状態のふち（体調が悪い・手配中・戦争中）。押せない飾り -->
+  <div id="fx-edge" class="fx-edge" aria-hidden="true" hidden></div>
+  <div id="fx-veil" class="fx-veil" aria-hidden="true"></div>
 </div>
 </body>
 </html>

@@ -1154,3 +1154,324 @@ button.li:active { background: rgba(239,228,211,.05); }
 @keyframes deco-turn { 0%, 40% { transform: rotate(0); } 50%, 90% { transform: rotate(180deg); } 100% { transform: rotate(360deg); } }
 @keyframes deco-bloom { from { opacity: 0; transform: translateX(-50%) rotate(-30deg) scale(.6); } to { opacity: .55; transform: translateX(-50%) rotate(-14deg); } }
 /* ===== 12-24 飾りの絵 ここまで ===== */
+/* ===== 12-24 画面の質感と結果の窓（案D・A）ここから =====
+ * 案D：#fx-veil（紙の目＋端の暗さ。いちばん上に重ねるが押せない）・#fx-edge（体調が悪い・手配中・戦争中の赤いふち。決まりは logic.js の fxEdge）。
+ *   新しい絵（ui:paper_grain・ui:edge_thorns）が来たら #root の deco-t-paper_grain／deco-k-edge_thorns で絵に替える。来るまでは CSS の代わりの見た目。
+ *   iPhone で重い効果（ぼかし・backdrop-filter・動く SVG フィルター）は使わない。動かすのは透明度だけ。
+ * 案A：#result（結果の窓）。下のタブの上に手紙の窓。良い＝金の光、悪い＝赤い墨のにじみ。判子は CSS の丸い印（ui:crest_* が来たら絵）。
+ *   大きい版（rw-full）は押すまで残る。短い版（rw-short）は小さく、1.2秒で消え、押せるのは窓だけ（続けて押す操作のじゃまをしない）。
+ * 動きはすべて prefers-reduced-motion: no-preference の中だけ（減らす設定では止まった見た目）*/
+.fx-veil, .fx-edge { position: fixed; top: 0; bottom: 0; left: 50%; width: 100%; max-width: 480px; transform: translateX(-50%); pointer-events: none; }
+.fx-veil { z-index: 55; }
+/* 紙の目（代わり）：大きさの違う細かい点を3枚重ねて、くり返しが目立たないようにする */
+.fx-veil::before { content: ""; position: absolute; inset: 0; opacity: .9;
+  background: radial-gradient(rgba(255,236,205,.045) .6px, transparent 1.1px) 0 0 / 7px 7px,
+    radial-gradient(rgba(0,0,0,.08) .7px, transparent 1.3px) 3px 2px / 11px 13px,
+    radial-gradient(rgba(255,236,205,.03) .9px, transparent 1.6px) 5px 7px / 17px 19px,
+    repeating-linear-gradient(97deg, rgba(255,236,205,.012) 0 1px, transparent 1px 9px); }
+/* 端の暗さ（止まったまま） */
+.fx-veil::after { content: ""; position: absolute; inset: 0; background: radial-gradient(ellipse 85% 75% at 50% 46%, transparent 58%, rgba(8,5,4,.22) 82%, rgba(6,4,3,.42) 100%); }
+/* 絵が来たら：切り出した紙の目をくり返して、柔らかく重ねる */
+.deco-t-paper_grain .fx-veil::before { opacity: .2; mix-blend-mode: soft-light; background: var(--dt-paper_grain) 0 0 / 256px 256px repeat; }
+/* 状態のふち：内側の赤い影（代わり）。強さは段階で変える */
+.fx-edge { z-index: 34; --fx-a: .55; box-shadow: inset 0 0 46px 6px rgba(163,33,59,var(--fx-a)), inset 0 0 0 1px rgba(196,58,84,.35); opacity: .75; }
+.fx-edge.fx-lv2 { --fx-a: .7; }
+.fx-edge.fx-lv3 { --fx-a: .85; box-shadow: inset 0 0 64px 12px rgba(163,33,59,var(--fx-a)), inset 0 0 0 2px rgba(196,58,84,.5); }
+.deco-k-edge_thorns .fx-edge { box-shadow: none; background: var(--d-ui) var(--dk-edge_thorns-p) / var(--dk-edge_thorns-s) no-repeat; }
+/* 結果の窓 */
+.rw { position: fixed; inset: 0; z-index: 39; display: flex; flex-direction: column; justify-content: flex-end; align-items: center;
+  padding: 0 0 calc(78px + env(safe-area-inset-bottom)); background: rgba(10,7,6,.32); cursor: pointer; -webkit-tap-highlight-color: transparent; }
+.rw-short { background: none; pointer-events: none; padding-bottom: calc(86px + env(safe-area-inset-bottom)); }
+.rw-short .rw-panel { pointer-events: auto; }
+.rw-panel { position: relative; isolation: isolate; width: min(92%, 420px); padding: 22px 22px 14px; text-align: center; color: var(--text);
+  border: 1px solid rgba(230,207,159,.45); border-radius: 6px; background: linear-gradient(180deg, #2a201b, #1b1512 70%);
+  box-shadow: 0 10px 30px rgba(0,0,0,.6), inset 0 0 0 4px rgba(27,21,18,.9), inset 0 0 0 5px rgba(230,207,159,.22); }
+.rw-short .rw-panel { width: min(80%, 320px); padding: 10px 14px; display: grid; grid-template-columns: auto 1fr; column-gap: 12px; align-items: center; text-align: left; }
+/* 手紙の枠の絵が読めたら、それを暗くして敷く（読みやすさのため明るさは下げる） */
+.deco-f-letter .rw-panel { border-color: transparent; background: none; box-shadow: 0 10px 30px rgba(0,0,0,.55); }
+.deco-f-letter .rw-panel::before { content: ""; position: absolute; inset: 0; z-index: -2; border: 0 solid transparent;
+  border-image: var(--df-letter) 26% 30% fill / 46px 38px / 0 stretch; filter: brightness(.34) sepia(.35); }
+.deco-f-letter .rw-full .rw-panel { padding: 26px 30px 16px; }
+/* 階級・姿：金と深紅の額縁（frame_rankup が来たら） */
+/* 階級・姿の額（frame_rankup）は下の「12-24 画面の改善の絵」で（大きい版だけ） */
+.rw-ink { position: absolute; inset: 0; z-index: -1; pointer-events: none; border-radius: inherit; opacity: 0; }
+.rw-good .rw-ink, .rw-great .rw-ink { opacity: 1; background: radial-gradient(ellipse 70% 55% at 50% 28%, rgba(230,207,159,.26), rgba(230,207,159,0) 70%); }
+.rw-great .rw-ink { background: radial-gradient(ellipse 80% 60% at 50% 26%, rgba(240,214,160,.38), rgba(226,176,96,.08) 55%, rgba(230,207,159,0) 75%); }
+.rw-bad .rw-ink { opacity: 1; background: radial-gradient(ellipse 75% 60% at 50% 30%, rgba(163,33,59,.42), rgba(120,20,40,.12) 55%, rgba(163,33,59,0) 78%); }
+/* 判子（代わり）：朱の丸い印に明朝の字。大成功・階級は金のふち、負けは墨の色 */
+.rw-crest { position: relative; width: 78px; height: 78px; margin: -4px auto 6px; border-radius: 50%; display: grid; place-items: center; transform: rotate(-4deg);
+  background: radial-gradient(circle at 42% 38%, #c43a54, #8e1a31 70%); box-shadow: inset 0 0 0 3px rgba(255,220,210,.35), inset 0 0 0 6px #8e1a31, inset 0 0 0 7px rgba(255,220,210,.3), 0 3px 8px rgba(0,0,0,.5); }
+.rw-c-great { background: radial-gradient(circle at 42% 38%, #c43a54, #7c1529 72%); box-shadow: inset 0 0 0 3px #e6cf9f, inset 0 0 0 6px #7c1529, inset 0 0 0 7px rgba(230,207,159,.6), 0 0 14px rgba(230,207,159,.35), 0 3px 8px rgba(0,0,0,.5); }
+.rw-c-lose { background: radial-gradient(circle at 42% 38%, #4a3a40, #241a1e 72%); box-shadow: inset 0 0 0 3px rgba(240,138,158,.35), inset 0 0 0 6px #241a1e, inset 0 0 0 7px rgba(240,138,158,.25), 0 3px 8px rgba(0,0,0,.5); }
+.rw-glyph { font-family: var(--serif); font-size: 36px; font-weight: 700; line-height: 1; color: #fff1e6; text-shadow: 0 1px 2px rgba(60,8,16,.8); }
+.rw-c-lose .rw-glyph { color: #f3c9d1; }
+.deco-k-crest_win .rw-c-win, .deco-k-crest_lose .rw-c-lose, .deco-k-crest_great .rw-c-great { border-radius: 0; box-shadow: none; filter: drop-shadow(0 3px 5px rgba(0,0,0,.55)); }
+.deco-k-crest_win .rw-c-win { background: var(--dk-crest_win-u, var(--d-ui)) var(--dk-crest_win-p) / var(--dk-crest_win-s) no-repeat; }
+.deco-k-crest_lose .rw-c-lose { background: var(--dk-crest_lose-u, var(--d-ui)) var(--dk-crest_lose-p) / var(--dk-crest_lose-s) no-repeat; }
+.deco-k-crest_great .rw-c-great { background: var(--dk-crest_great-u, var(--d-ui)) var(--dk-crest_great-p) / var(--dk-crest_great-s) no-repeat; }
+.deco-k-crest_win .rw-c-win .rw-glyph, .deco-k-crest_lose .rw-c-lose .rw-glyph, .deco-k-crest_great .rw-c-great .rw-glyph { visibility: hidden; }
+.rw-short .rw-crest { width: 44px; height: 44px; margin: 0; grid-row: span 3; }
+.rw-short .rw-glyph { font-size: 21px; }
+.rw-title { margin: 0; font-family: var(--serif); font-size: 24px; font-weight: 700; letter-spacing: .12em; color: var(--text-strong); text-shadow: 0 1px 4px rgba(0,0,0,.8); }
+.rw-good .rw-title, .rw-great .rw-title { color: #f3dfb4; }
+.rw-bad .rw-title { color: #f6b3c0; }
+.rw-short .rw-title { font-size: 16px; letter-spacing: .06em; }
+.rw-line { margin: 4px 0 0; font-size: 14px; color: var(--soft); }
+.rw-short .rw-line { font-size: 12px; margin: 0; }
+.rw-gains { list-style: none; margin: 10px auto 0; padding: 0; max-width: 300px; }
+.rw-gain { display: flex; justify-content: space-between; gap: 12px; padding: 3px 4px; border-bottom: 1px dashed rgba(230,207,159,.18); font-size: 15px; }
+.rw-gl { color: var(--soft); }
+.rw-gv { font-variant-numeric: tabular-nums; font-weight: 700; }
+.rw-gv.up { color: #f0d9a8; }
+.rw-gv.down { color: var(--bad); }
+.rw-short .rw-gains { display: flex; flex-wrap: wrap; gap: 0 10px; margin: 2px 0 0; max-width: none; }
+.rw-short .rw-gain { border: none; padding: 0; font-size: 12px; gap: 4px; }
+.rw-items { margin: 8px 0 0; font-size: 13px; color: #e6cf9f; }
+.rw-short .rw-items { font-size: 12px; margin: 2px 0 0; grid-column: 2; }
+.rw-short .rw-line, .rw-short .rw-gains, .rw-short .rw-title { grid-column: 2; }
+.rw-hint { margin: 10px 0 0; font-size: 11px; color: var(--muted); letter-spacing: .1em; }
+/* 銀貨が増えたとき：金貨が散らばる（代わり：丸い金の点。ui:coins_scatter が来たら絵） */
+.rw-coins { position: absolute; z-index: -1; right: 10px; top: 14px; width: 120px; height: 60px; pointer-events: none; opacity: .55;
+  background: radial-gradient(circle, #f1d79a 0 4px, #b98a3e 5px, transparent 6px) 8px 30px / 18px 18px no-repeat,
+    radial-gradient(circle, #f1d79a 0 3px, #b98a3e 4px, transparent 5px) 40px 8px / 14px 14px no-repeat,
+    radial-gradient(circle, #f1d79a 0 5px, #b98a3e 6px, transparent 7px) 70px 26px / 22px 22px no-repeat,
+    radial-gradient(circle, #f1d79a 0 3px, #b98a3e 4px, transparent 5px) 100px 4px / 14px 14px no-repeat; }
+.deco-k-coins_scatter .rw-coins { opacity: .7; background: var(--dk-coins_scatter-u, var(--d-ui)) var(--dk-coins_scatter-p) / var(--dk-coins_scatter-s) no-repeat; }
+.rw-sparks { position: absolute; left: 50%; top: 46px; width: 0; height: 0; pointer-events: none; }
+.rw-sparks .vis-spark { left: 0; top: 0; }
+@media (prefers-reduced-motion: no-preference) {
+  .fx-edge { animation: fx-pulse 4.2s ease-in-out infinite; }
+  .fx-edge.fx-lv2 { animation-duration: 3s; }
+  .fx-edge.fx-lv3 { animation-duration: 2s; }
+  #root.vis-paused .fx-edge { animation-play-state: paused; }
+  .rw-full .rw-panel { animation: vis-letter .3s ease-out both; transform-origin: 50% 100%; }
+  .rw-full .rw-crest { animation: rw-stamp .5s cubic-bezier(.2,.8,.3,1.2) .12s both; }
+  .rw-full.rw-bad .rw-ink { animation: rw-bleed .9s ease-out .2s both; }
+  .rw-full.rw-good .rw-ink, .rw-full.rw-great .rw-ink { animation: vis-glow 1.4s ease-out .15s both; }
+  .rw-full .rw-sparks .vis-spark { animation: vis-spark 1.2s ease-out .3s both; }
+  .rw-full .rw-coins { animation: vis-rise .5s ease-out .35s both; }
+  .rw-short .rw-panel { animation: rw-short-life 1.2s ease-out both; }
+}
+@keyframes fx-pulse { 0%, 100% { opacity: .35; } 50% { opacity: 1; } }
+@keyframes rw-stamp { 0% { opacity: 0; transform: rotate(-14deg) scale(1.6); } 60% { opacity: 1; transform: rotate(-3deg) scale(.94); } 100% { opacity: 1; transform: rotate(-4deg) scale(1); } }
+@keyframes rw-bleed { from { opacity: 0; transform: scale(.4); } to { opacity: 1; transform: none; } }
+@keyframes rw-short-life { 0% { opacity: 0; transform: translate3d(0, 8px, 0); } 14% { opacity: 1; transform: none; } 82% { opacity: 1; } 100% { opacity: 0; } }
+/* ===== 12-24 画面の質感と結果の窓 ここまで ===== */
+
+/* ===== 12-24 強さの縁・章の札・墓碑（案E・B）ここから =====
+ * 縁の段（W.tier）：tier-1 木・tier-2 青銅と革・tier-3 銀・tier-4 金と薔薇・tier-5 金と紅玉と黒い翼。絵（ui:frame_tier1〜5）があれば deco-k-frame_tierN で絵に替わる。
+ * 章の札（#chap-card）は ui:chapter_door、墓碑（.tomb）は frames.tombstone（deco-f-tombstone）、リボンは ui:ribbon_bronze/silver/gold。絵がないときは CSS の代わりの見た目。
+ * 動きは prefers-reduced-motion: no-preference の中だけ。ぼかし・backdrop-filter なし */
+.tier-1 { --tier-c: #8a5a35; --tier-c2: #3f2716; --tier-hi: #d2a77a; }
+.tier-2 { --tier-c: #b47a40; --tier-c2: #5b3a22; --tier-hi: #ecbd86; }
+.tier-3 { --tier-c: #c8ccd3; --tier-c2: #626872; --tier-hi: #f3f5f8; }
+.tier-4 { --tier-c: #e6cf9f; --tier-c2: #94733a; --tier-hi: #fff0c8; }
+.tier-5 { --tier-c: #e6cf9f; --tier-c2: #a3213b; --tier-hi: #ffe7a6; }
+
+/* ---- 帯の丸い顔（名前が先に縮むように、顔は縮まない） ---- */
+.hud-face { flex: none; position: relative; width: 34px; height: 34px; border-radius: 50%; margin-right: -2px; background: #2a201c;
+  box-shadow: 0 0 0 2px var(--tier-c), 0 0 0 3px var(--tier-c2), 0 2px 5px rgba(0,0,0,.55); }
+.hud-face[hidden] { display: none; }
+.hud-face-img, .tomb-por-img { position: absolute; inset: 0; border-radius: 50%; overflow: hidden; background-repeat: no-repeat; }
+.hud-face-img.no-art, .tomb-por-img.no-art { background: radial-gradient(circle at 50% 38%, #6b5446 0 24%, transparent 25%), radial-gradient(ellipse 46% 34% at 50% 100%, #6b5446 0 98%, transparent 100%), #2a201c; }
+.hud-face::before, .tomb-por::before { content: ""; position: absolute; pointer-events: none; }
+/* 木：木目の筋 */
+.hud-face.tier-1, .tomb-por.tier-1 { box-shadow: 0 0 0 2px var(--tier-c), 0 0 0 3px var(--tier-c2), inset 0 0 0 1px rgba(0,0,0,.5), 0 2px 5px rgba(0,0,0,.55); }
+/* 青銅と革：内側に革の帯 */
+.hud-face.tier-2, .tomb-por.tier-2 { box-shadow: 0 0 0 1px #2c1b10, 0 0 0 3px var(--tier-c), 0 0 0 5px var(--tier-c2), 0 2px 5px rgba(0,0,0,.55); }
+/* 銀：明るい縁と細い影 */
+.hud-face.tier-3, .tomb-por.tier-3 { box-shadow: 0 0 0 1px #3b3f46, 0 0 0 3px var(--tier-c), 0 0 0 4px var(--tier-c2), 0 0 6px rgba(243,245,248,.25), 0 2px 5px rgba(0,0,0,.55); }
+/* 金と薔薇：下の左右に小さな薔薇 */
+.hud-face.tier-4, .tomb-por.tier-4, .hud-face.tier-5, .tomb-por.tier-5 { box-shadow: 0 0 0 1px #4a3514, 0 0 0 3px var(--tier-c), 0 0 0 4px var(--tier-c2), 0 0 7px rgba(230,207,159,.35), 0 2px 5px rgba(0,0,0,.55); }
+.hud-face.tier-4::before, .tomb-por.tier-4::before { inset: -6px; border-radius: 50%;
+  background: radial-gradient(circle at 14% 80%, #c03a55 0 2.6px, #7d1b30 3px, transparent 3.6px), radial-gradient(circle at 86% 80%, #c03a55 0 2.6px, #7d1b30 3px, transparent 3.6px),
+    radial-gradient(circle at 24% 92%, #4d6b3a 0 1.6px, transparent 2px), radial-gradient(circle at 76% 92%, #4d6b3a 0 1.6px, transparent 2px); }
+/* 金と紅玉と黒い翼：うしろに黒い翼、上に紅玉 */
+.hud-face.tier-5::before, .tomb-por.tier-5::before { z-index: -1; left: -9px; right: -9px; top: 4px; bottom: 2px;
+  background: radial-gradient(ellipse 34% 46% at 12% 46%, #15100f 0 70%, transparent 72%), radial-gradient(ellipse 34% 46% at 88% 46%, #15100f 0 70%, transparent 72%); }
+.hud-face.tier-5 .hud-face-img::after, .tomb-por.tier-5 .tomb-por-img::after { content: ""; position: absolute; left: 50%; top: 0; width: 7px; height: 7px; margin-left: -3.5px;
+  border-radius: 1px; transform: rotate(45deg); background: radial-gradient(circle at 35% 35%, #ff8da0, #a3213b 60%, #5a0d1c); box-shadow: 0 0 0 1px #e6cf9f; }
+.hud-face.tier-5 .hud-face-img, .tomb-por.tier-5 .tomb-por-img { overflow: visible; }
+.hud { isolation: isolate; }
+/* 絵があるとき：縁は絵（輪の影と飾りは外す） */
+.deco-k-frame_tier1 .tier-1.hud-face::after, .deco-k-frame_tier2 .tier-2.hud-face::after, .deco-k-frame_tier3 .tier-3.hud-face::after,
+.deco-k-frame_tier4 .tier-4.hud-face::after, .deco-k-frame_tier5 .tier-5.hud-face::after,
+.deco-k-frame_tier1 .tier-1.tomb-por::after, .deco-k-frame_tier2 .tier-2.tomb-por::after, .deco-k-frame_tier3 .tier-3.tomb-por::after,
+.deco-k-frame_tier4 .tier-4.tomb-por::after, .deco-k-frame_tier5 .tier-5.tomb-por::after { content: ""; position: absolute; inset: -22%; pointer-events: none; }
+.deco-k-frame_tier1 .tier-1.hud-face::after, .deco-k-frame_tier1 .tier-1.tomb-por::after { background: var(--d-ui) var(--dk-frame_tier1-p) / var(--dk-frame_tier1-s) no-repeat; }
+.deco-k-frame_tier2 .tier-2.hud-face::after, .deco-k-frame_tier2 .tier-2.tomb-por::after { background: var(--d-ui) var(--dk-frame_tier2-p) / var(--dk-frame_tier2-s) no-repeat; }
+.deco-k-frame_tier3 .tier-3.hud-face::after, .deco-k-frame_tier3 .tier-3.tomb-por::after { background: var(--d-ui) var(--dk-frame_tier3-p) / var(--dk-frame_tier3-s) no-repeat; }
+.deco-k-frame_tier4 .tier-4.hud-face::after, .deco-k-frame_tier4 .tier-4.tomb-por::after { background: var(--d-ui) var(--dk-frame_tier4-p) / var(--dk-frame_tier4-s) no-repeat; }
+.deco-k-frame_tier5 .tier-5.hud-face::after, .deco-k-frame_tier5 .tier-5.tomb-por::after { background: var(--d-ui) var(--dk-frame_tier5-p) / var(--dk-frame_tier5-s) no-repeat; }
+.deco-k-frame_tier1 .tier-1.hud-face, .deco-k-frame_tier2 .tier-2.hud-face, .deco-k-frame_tier3 .tier-3.hud-face, .deco-k-frame_tier4 .tier-4.hud-face, .deco-k-frame_tier5 .tier-5.hud-face,
+.deco-k-frame_tier1 .tier-1.tomb-por, .deco-k-frame_tier2 .tier-2.tomb-por, .deco-k-frame_tier3 .tier-3.tomb-por, .deco-k-frame_tier4 .tier-4.tomb-por, .deco-k-frame_tier5 .tier-5.tomb-por { box-shadow: none; }
+.deco-k-frame_tier4 .tier-4.hud-face::before, .deco-k-frame_tier5 .tier-5.hud-face::before, .deco-k-frame_tier4 .tier-4.tomb-por::before, .deco-k-frame_tier5 .tier-5.tomb-por::before { display: none; }
+.deco-k-frame_tier5 .tier-5 .hud-face-img::after, .deco-k-frame_tier5 .tier-5 .tomb-por-img::after { display: none; }
+@media (max-width: 359px) { .hud-face { width: 30px; height: 30px; } }
+
+/* ---- 表紙の階級・称号の札を縁の色に ---- */
+.pill.tier-pill { background: linear-gradient(180deg, rgba(0,0,0,.18), rgba(0,0,0,.42)), var(--tier-c2); color: var(--tier-hi); box-shadow: inset 0 0 0 1px var(--tier-c); }
+.pill.tier-pill.tier-4, .pill.tier-pill.tier-5 { text-shadow: 0 1px 0 rgba(0,0,0,.5); }
+.pill.tier-pill.tier-3 { background: linear-gradient(180deg, rgba(0,0,0,.1), rgba(0,0,0,.35)), #4c5159; }
+
+/* ---- 章の札（上の演出の場所の真ん中。押すとすぐ閉じる） ---- */
+.chap-card { position: absolute; left: 6%; right: 6%; top: 50%; z-index: 6; display: flex; justify-content: center; transform: translateY(-50%); cursor: pointer; }
+.chap-card[hidden] { display: none; }
+.chap-door { position: relative; width: min(100%, 360px); aspect-ratio: 540 / 300; box-sizing: border-box; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 3px; padding: 6% 13%; text-align: center; color: #3a2418; border-radius: 3px;
+  background: radial-gradient(ellipse at 50% 42%, #f3e8d4 0, #e6d5b6 62%, #c9ad82 100%);
+  box-shadow: inset 0 0 0 2px #8c6a3c, inset 0 0 0 6px #f0e2c6, inset 0 0 0 7px rgba(140,106,60,.75), 0 12px 30px rgba(0,0,0,.6); }
+/* 四隅の飾り（絵がないときの代わり） */
+.chap-door::before, .chap-door::after { content: ""; position: absolute; inset: 12px; pointer-events: none;
+  background: radial-gradient(circle at 0 0, #8c6a3c 0 5px, transparent 5.5px), radial-gradient(circle at 100% 0, #8c6a3c 0 5px, transparent 5.5px),
+    radial-gradient(circle at 0 100%, #8c6a3c 0 5px, transparent 5.5px), radial-gradient(circle at 100% 100%, #8c6a3c 0 5px, transparent 5.5px); }
+.chap-door::after { inset: auto 30% 9px; height: 1px; background: linear-gradient(90deg, transparent, #a3213b, transparent); }
+.chap-num { font-family: var(--serif); font-size: 12px; font-weight: 700; letter-spacing: .3em; color: #a3213b; }
+.chap-title { font-family: var(--serif); font-size: 24px; font-weight: 800; letter-spacing: .14em; line-height: 1.25; }
+.chap-line { font-size: 13px; line-height: 1.5; color: #4b3324; }
+.chap-when { font-size: 11px; color: #7a5f44; letter-spacing: .06em; }
+.chap-k-heir .chap-num, .chap-k-rebirth .chap-num { color: #6f4b8f; }
+.deco-k-chapter_door .chap-door { aspect-ratio: var(--dk-chapter_door-r); box-shadow: none; filter: drop-shadow(0 10px 18px rgba(0,0,0,.6));
+  background: var(--dk-chapter_door-u, var(--d-ui)) var(--dk-chapter_door-p) / var(--dk-chapter_door-s) no-repeat border-box,
+    radial-gradient(ellipse at 50% 45%, #f3e8d4 0, #e3d0ae 100%) content-box; }
+.deco-k-chapter_door .chap-door::before, .deco-k-chapter_door .chap-door::after { display: none; }
+
+/* ---- 墓碑（亡くなったあとの画面。下の選択肢はそのまま） ---- */
+.death-head.has-tomb p.mut:last-child { display: none; }
+.tomb { width: min(92%, 380px); margin: 4px auto 16px; }
+.tomb-face { position: relative; box-sizing: border-box; padding: 40px 22px 24px; text-align: center; color: #ece6dc; font-family: var(--serif);
+  border-radius: 50% 50% 8px 8px / 64px 64px 8px 8px;
+  background: radial-gradient(ellipse 40% 18% at 6% 100%, rgba(78,104,58,.8), transparent 70%), radial-gradient(ellipse 30% 12% at 96% 98%, rgba(78,104,58,.7), transparent 70%),
+    radial-gradient(ellipse 22% 8% at 20% 4%, rgba(78,104,58,.45), transparent 70%), linear-gradient(180deg, #74706b 0, #5a5652 55%, #46423f 100%);
+  box-shadow: inset 0 0 0 2px rgba(0,0,0,.28), inset 0 0 0 8px rgba(255,255,255,.04), inset 0 0 0 9px rgba(0,0,0,.25), 0 12px 26px rgba(0,0,0,.55); }
+.tomb-face p, .tomb-face h1 { margin: 0; text-shadow: 0 1px 0 rgba(255,255,255,.12), 0 -1px 0 rgba(0,0,0,.55); }
+.tomb-chap { font-size: 12px; letter-spacing: .3em; color: #e6cf9f; }
+.tomb-por { position: relative; width: 72px; height: 72px; margin: 12px auto 10px; border-radius: 50%; background: #2a201c; isolation: isolate; }
+.tomb-por-img { filter: grayscale(.55) sepia(.25); }
+.tomb-name { font-size: 24px; font-weight: 800; letter-spacing: .1em; line-height: 1.3; overflow-wrap: anywhere; }
+.tomb-who, .tomb-span, .tomb-age { font-size: 13px; color: #d9d2c6; margin-top: 2px !important; }
+.tomb-rank { display: inline-block; margin-top: 8px !important; padding: 2px 10px; border-radius: 99px; font-size: 12px; font-family: inherit;
+  color: var(--tier-hi); box-shadow: inset 0 0 0 1px var(--tier-c); background: rgba(0,0,0,.25); }
+.tomb-abl { list-style: none; display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; margin: 12px 0 0; padding: 0; }
+.tomb-ab { display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; border-radius: 4px; background: rgba(0,0,0,.22); font-size: 12px; }
+.tomb-ab-ic { width: 16px; height: 16px; }
+.tomb-ab-s { color: #e6cf9f; }
+.tomb-feats { margin-top: 10px !important; font-size: 12px; line-height: 1.6; color: #d9d2c6; font-family: inherit; }
+.tomb-note { margin-top: 6px !important; font-size: 11px; color: #bdb5a8; font-family: inherit; }
+.deco-f-tombstone .tomb-face { border-radius: 0; box-shadow: none; padding: 24% 13% 13%; filter: drop-shadow(0 10px 18px rgba(0,0,0,.55));
+  background: var(--df-tombstone) center / 100% 100% no-repeat; }
+/* リボン（称号）：金＝一番乗り・最上階、銀＝立場、銅＝条件（★仮） */
+.tomb-ribbons { list-style: none; display: flex; flex-wrap: wrap; justify-content: center; gap: 6px 8px; margin: 12px 0 0; padding: 0; }
+.rb { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; padding: 2px 9px 2px 4px; border-radius: 12px; background: rgba(0,0,0,.28); font-size: 12px; font-family: inherit; }
+.rb-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rb-medal { position: relative; flex: none; width: 16px; height: 26px; }
+.rb-medal::before { content: ""; position: absolute; left: 3px; right: 3px; top: 0; height: 14px; clip-path: polygon(0 0, 100% 0, 100% 100%, 50% 72%, 0 100%);
+  background: linear-gradient(90deg, var(--rb-a) 0 33%, var(--rb-b) 33% 67%, var(--rb-a) 67%); }
+.rb-medal::after { content: ""; position: absolute; left: 1px; bottom: 0; width: 14px; height: 14px; border-radius: 50%;
+  background: radial-gradient(circle at 35% 32%, var(--rb-hi), var(--rb-m) 55%, var(--rb-d)); box-shadow: 0 0 0 1px rgba(0,0,0,.35); }
+.rb-gold { --rb-a: #a3213b; --rb-b: #e6cf9f; --rb-hi: #fff3cf; --rb-m: #d8b66a; --rb-d: #7f5d22; color: #f3e1b6; }
+.rb-silver { --rb-a: #34496b; --rb-b: #c8ccd3; --rb-hi: #ffffff; --rb-m: #c2c7cf; --rb-d: #5f656e; color: #e9ecf0; }
+.rb-bronze { --rb-a: #3f5e3a; --rb-b: #c98a52; --rb-hi: #f3c99b; --rb-m: #b77a43; --rb-d: #5e3a1d; color: #ecd2b6; }
+.deco-k-ribbon_gold .rb-gold .rb-medal, .deco-k-ribbon_silver .rb-silver .rb-medal, .deco-k-ribbon_bronze .rb-bronze .rb-medal { width: 18px; height: 30px; }
+.deco-k-ribbon_gold .rb-gold .rb-medal { background: var(--dk-ribbon_gold-u, var(--d-ui)) var(--dk-ribbon_gold-p) / var(--dk-ribbon_gold-s) no-repeat; }
+.deco-k-ribbon_silver .rb-silver .rb-medal { background: var(--dk-ribbon_silver-u, var(--d-ui)) var(--dk-ribbon_silver-p) / var(--dk-ribbon_silver-s) no-repeat; }
+.deco-k-ribbon_bronze .rb-bronze .rb-medal { background: var(--dk-ribbon_bronze-u, var(--d-ui)) var(--dk-ribbon_bronze-p) / var(--dk-ribbon_bronze-s) no-repeat; }
+.deco-k-ribbon_gold .rb-gold .rb-medal::before, .deco-k-ribbon_gold .rb-gold .rb-medal::after,
+.deco-k-ribbon_silver .rb-silver .rb-medal::before, .deco-k-ribbon_silver .rb-silver .rb-medal::after,
+.deco-k-ribbon_bronze .rb-bronze .rb-medal::before, .deco-k-ribbon_bronze .rb-bronze .rb-medal::after { display: none; }
+
+/* ---- 動き（減らす設定のときは止まった見た目） ---- */
+@media (prefers-reduced-motion: no-preference) {
+  .hud-face.tier-5, .tomb-por.tier-5 { animation: tier5-shine 3.6s ease-in-out infinite; }
+  .deco-k-frame_tier5 .tier-5.hud-face, .deco-k-frame_tier5 .tier-5.tomb-por { animation: none; }
+  .hud-face.tier-up { animation: tier-stamp .9s cubic-bezier(.2,.8,.3,1) both; }
+  .chap-card:not([hidden]) .chap-door { animation: chap-in 3.2s ease both; }
+  .tomb-face { animation: tomb-rise .7s ease-out both; }
+}
+@keyframes tier5-shine {
+  0%, 100% { box-shadow: 0 0 0 1px #4a3514, 0 0 0 3px var(--tier-c), 0 0 0 4px var(--tier-c2), 0 0 5px rgba(230,207,159,.25), 0 2px 5px rgba(0,0,0,.55); }
+  50% { box-shadow: 0 0 0 1px #4a3514, 0 0 0 3px var(--tier-hi), 0 0 0 4px var(--tier-c2), 0 0 11px rgba(255,231,166,.6), 0 2px 5px rgba(0,0,0,.55); } }
+@keyframes tier-stamp { 0% { transform: scale(1.7); opacity: 0; } 45% { transform: scale(.9); opacity: 1; } 70% { transform: scale(1.06); } 100% { transform: none; } }
+@keyframes chap-in { 0% { opacity: 0; transform: translate3d(0, 8px, 0) scale(.95); } 12% { opacity: 1; transform: none; } 86% { opacity: 1; } 100% { opacity: 0; } }
+@keyframes tomb-rise { from { opacity: 0; transform: translate3d(0, 14px, 0); } to { opacity: 1; transform: none; } }
+/* ===== 12-24 強さの縁・章の札・墓碑（案E・B）ここまで ===== */
+
+/* ===== 12-24 一覧を札に（案C）ここから =====
+ * 行動・修行・依頼・家族・戦い・その他の一覧：まとまり（.grp.cardg）ごとに細い札の枠。飾りはまとまりに1つだけ（行ごとには付けない）。
+ * 行の左に小さな絵（28px ★仮：行の高さは今のまま）。今ある ic-* はすぐ、まとめの絵（row:<名前> など）は見つかったら、ないうちは代わりの丸（.row-ph）。
+ * 札（数の印）の付いた行（.li-hot）は枠のふちを差し色に。絵（ui:corner・ui:row_frame）は deco／deco-t-row_frame のときだけ。動きは付けていない。ぼかしなし */
+.grp.cardg { margin: 2px 14px 0; padding: 0 8px; border: 1px solid rgba(226,199,154,.2); border-radius: 3px; position: relative;
+  background:
+    linear-gradient(rgba(230,207,159,.55), rgba(230,207,159,.55)) left 3px top 3px / 9px 1px no-repeat,
+    linear-gradient(rgba(230,207,159,.55), rgba(230,207,159,.55)) left 3px top 3px / 1px 9px no-repeat,
+    linear-gradient(rgba(230,207,159,.55), rgba(230,207,159,.55)) right 3px bottom 3px / 9px 1px no-repeat,
+    linear-gradient(rgba(230,207,159,.55), rgba(230,207,159,.55)) right 3px bottom 3px / 1px 9px no-repeat,
+    linear-gradient(rgba(26,20,17,.46), rgba(18,14,12,.34)); }
+.grp.cardg > .li:last-child { border-bottom: none; }
+.grp.cardg > .li { border-bottom-color: rgba(226,199,154,.1); }
+/* 大事な行：枠のふちに差し色の線（行の左を枠の内側まで広げる） */
+.grp.cardg > .li.li-hot { width: calc(100% + 8px); margin-left: -8px; padding-left: 10px; box-shadow: inset 2px 0 0 var(--accent2);
+  background-image: linear-gradient(90deg, rgba(163,33,59,.16), transparent 58%); }
+.grp.cardg > .li.li-hot:first-child { border-top-left-radius: 2px; }
+/* 行の左の小さな絵 */
+.li > .row-ic { width: 28px; height: 28px; flex: none; margin-right: -2px; background-repeat: no-repeat; }
+.li.has-ic > .row-ic + span { min-width: 0; overflow-wrap: anywhere; }
+.li.tall > .row-ic { align-self: center; }
+.row-ic.vis-art { border-radius: 50%; }
+.row-ic.row-ph { position: relative; background: radial-gradient(circle at 50% 40%, rgba(230,207,159,.15), rgba(230,207,159,.04) 62%, transparent 64%);
+  box-shadow: inset 0 0 0 1px rgba(226,199,154,.22); }
+.row-ic.row-ph::after { content: ""; position: absolute; left: 50%; top: 50%; width: 6px; height: 6px; transform: translate(-50%, -50%) rotate(45deg);
+  border: 1px solid rgba(230,207,159,.42); }
+.row-ic.vis-ok { box-shadow: none; }
+button.li:disabled > .row-ic { opacity: .7; }
+/* 修行・依頼：伸びやすい能力・銀貨のアイコン（説明の頭に小さく） */
+.row-fx { display: inline-flex; gap: 2px; margin-right: 6px; vertical-align: -3px; }
+.row-fx > .row-fx-ic { width: 15px; height: 15px; }
+.sec > .sec-ic { width: 15px; height: 15px; margin-right: -2px; }
+/* 絵があるとき：左上の角飾り（今までの .deco .grp::before）に、右下の角飾りを足す（代わりの細い線は消す） */
+.deco .grp.cardg { background: linear-gradient(rgba(26,20,17,.46), rgba(18,14,12,.34)); }
+.deco .grp.cardg > .li:last-child { position: relative; }
+.deco .grp.cardg > .li:last-child::after { content: ""; position: absolute; right: -20px; bottom: -10px; width: 24px; height: 24px; pointer-events: none; opacity: .9;
+  transform: rotate(180deg); background: var(--d-ui) var(--dk-corner-p) / var(--dk-corner-s) no-repeat; }
+/* これから描く横長の札の枠（ui:row_frame 720×120）：切り出して枠の絵に。角飾りは枠の絵にまかせる ★仮：切る幅 上下40・左右60 */
+.deco-t-row_frame .grp.cardg { border-color: transparent; }
+.deco-t-row_frame .grp.cardg::before { left: -5px; top: -5px; right: -5px; bottom: -5px; width: auto; height: auto; opacity: .95; background: none;
+  border: 12px solid transparent; border-image: var(--dt-row_frame) 33.3% 8.33% / 12px 18px / 0 stretch; } /* 12-24 画面の改善の絵：割合で切る */
+.deco-t-row_frame .grp.cardg > .li:last-child::after { display: none; }
+/* ===== 12-24 一覧を札に（案C）ここまで ===== */
+
+/* ===== 12-24 画面の改善の絵 ここから =====
+ * 表の 370〜419 の絵（art/packs の ui・ui_more・rowicons・frame_rankup／tombstone／edge_thorns）を使うときの見た目。絵がないときは上の代わりの見た目のまま。
+ * ui_more の絵（判子・銀貨・章の扉・リボン）は --dk-<名前>-u の道（logic.js decoVars の extra）。動きは足していない */
+/* 顔の額：絵は輪の穴が高さの 1/1.66。穴が顔の 0.94 倍になるよう高さ 156%、横は絵の縦横比（金と紅玉は翼の分だけ広い） */
+.deco-k-frame_tier1 .tier-1.hud-face::after, .deco-k-frame_tier2 .tier-2.hud-face::after, .deco-k-frame_tier3 .tier-3.hud-face::after,
+.deco-k-frame_tier4 .tier-4.hud-face::after, .deco-k-frame_tier5 .tier-5.hud-face::after,
+.deco-k-frame_tier1 .tier-1.tomb-por::after, .deco-k-frame_tier2 .tier-2.tomb-por::after, .deco-k-frame_tier3 .tier-3.tomb-por::after,
+.deco-k-frame_tier4 .tier-4.tomb-por::after, .deco-k-frame_tier5 .tier-5.tomb-por::after { inset: auto; top: -28%; left: 50%; height: 156%; width: auto; transform: translateX(-50%); }
+.deco-k-frame_tier1 .tier-1.hud-face::after, .deco-k-frame_tier1 .tier-1.tomb-por::after { aspect-ratio: var(--dk-frame_tier1-r); }
+.deco-k-frame_tier2 .tier-2.hud-face::after, .deco-k-frame_tier2 .tier-2.tomb-por::after { aspect-ratio: var(--dk-frame_tier2-r); }
+.deco-k-frame_tier3 .tier-3.hud-face::after, .deco-k-frame_tier3 .tier-3.tomb-por::after { aspect-ratio: var(--dk-frame_tier3-r); }
+.deco-k-frame_tier4 .tier-4.hud-face::after, .deco-k-frame_tier4 .tier-4.tomb-por::after { aspect-ratio: var(--dk-frame_tier4-r); }
+.deco-k-frame_tier5 .tier-5.hud-face::after, .deco-k-frame_tier5 .tier-5.tomb-por::after { aspect-ratio: var(--dk-frame_tier5-r); }
+.deco-k-frame_tier5 .tier-5.hud-face { margin-left: 14px; margin-right: 12px; } /* 黒い翼が名前にかからないように */
+/* リボン：高さ 30px、横は絵の縦横比 */
+.deco-k-ribbon_gold .rb-gold .rb-medal { width: auto; aspect-ratio: var(--dk-ribbon_gold-r); }
+.deco-k-ribbon_silver .rb-silver .rb-medal { width: auto; aspect-ratio: var(--dk-ribbon_silver-r); }
+.deco-k-ribbon_bronze .rb-bronze .rb-medal { width: auto; aspect-ratio: var(--dk-ribbon_bronze-r); }
+/* 銀貨：絵の縦横比 */
+.deco-k-coins_scatter .rw-coins { height: auto; aspect-ratio: var(--dk-coins_scatter-r); }
+/* 状態のふち（frame_edge_thorns）：いばらとにじみの枠。四隅はそのまま、辺だけ伸ばす。濃さは今までどおり段階と脈で */
+.deco-f-edge_thorns .fx-edge { box-shadow: none; background: none; border: 0 solid transparent; border-image: var(--df-edge_thorns) 110 64 / 84px 46px / 0 stretch; }
+.deco-f-edge_thorns .fx-edge.fx-lv1 { opacity: .55; }
+/* 階級・姿の大きい版：金と深紅の額（中は透明）。下の暗い地は額の内側だけ（読みやすさのため明るさは落とさない地のまま） */
+.deco-f-rankup .rw-full.rw-k-rank .rw-panel, .deco-f-rankup .rw-full.rw-k-evolve .rw-panel { border: 14px solid transparent; padding: 46px 30px 22px;
+  background: linear-gradient(180deg, #2a201b, #1b1512 70%) padding-box; box-shadow: 0 10px 30px rgba(0,0,0,.55); }
+.deco-f-rankup .rw-full.rw-k-rank .rw-panel::before, .deco-f-rankup .rw-full.rw-k-evolve .rw-panel::before { content: ""; position: absolute; inset: -14px; z-index: -2;
+  border: 0 solid transparent; border-image: var(--df-rankup) 15% 14% fill / 60px 46px / 0 stretch; filter: none; }
+/* 墓碑：石の絵を暗くして敷く（明るい字が読めるように） */
+.deco-f-tombstone .tomb-face { isolation: isolate; background: none; padding: 30% 19% 24%; }
+.deco-f-tombstone .tomb-face::before { content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none;
+  background: var(--df-tombstone) center / 100% 100% no-repeat; filter: brightness(.4) saturate(.85); }
+/* 行の左の絵（row:<名前>）は丸く切らない（絵が角まで描いてある） */
+.row-ic.vis-art.vis-ok[data-art^="row:"] { border-radius: 0; }
+/* ===== 12-24 画面の改善の絵 ここまで ===== */
