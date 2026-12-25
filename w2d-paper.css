@@ -1,0 +1,205 @@
+/* 自動で作ったもの（mkpaper.py）。窓の中を紙の色にする */
+.w2d #view-home .scroll .avatar,
+.w2d .sheet-panel .avatar,
+.w2d .chat .avatar,
+.w2d .w2d-panel .avatar { font-size: 12px; }
+.w2d #view-home .scroll .room .dot,
+.w2d .sheet-panel .room .dot,
+.w2d .chat .room .dot,
+.w2d .w2d-panel .room .dot { font-size: 12px; }
+.w2d #view-home .scroll .in,
+.w2d .sheet-panel .in,
+.w2d .chat .in,
+.w2d .w2d-panel .in { background: rgba(255,250,238,0.7); }
+.w2d #view-home .scroll .later,
+.w2d .sheet-panel .later,
+.w2d .chat .later,
+.w2d .w2d-panel .later { background: rgba(255,250,238,0.5); }
+.w2d #view-home .scroll .install-hint,
+.w2d .sheet-panel .install-hint,
+.w2d .chat .install-hint,
+.w2d .w2d-panel .install-hint { background: rgba(255,250,238,0.6); }
+.w2d #view-home .scroll .msg-row,
+.w2d .sheet-panel .msg-row,
+.w2d .chat .msg-row,
+.w2d .w2d-panel .msg-row { background: rgba(255,250,238,0.8); }
+.w2d #view-home .scroll .msg-row.mine,
+.w2d .sheet-panel .msg-row.mine,
+.w2d .chat .msg-row.mine,
+.w2d .w2d-panel .msg-row.mine { background: rgba(255,250,238,0.55); }
+.w2d #view-home .scroll .fam-rel,
+.w2d .sheet-panel .fam-rel,
+.w2d .chat .fam-rel,
+.w2d .w2d-panel .fam-rel { font-size: 12px; }
+.w2d #view-home .scroll .cta-sq,
+.w2d .sheet-panel .cta-sq,
+.w2d .chat .cta-sq,
+.w2d .w2d-panel .cta-sq { font-size: 12px; }
+.w2d #view-home .scroll .pick-sub,
+.w2d .sheet-panel .pick-sub,
+.w2d .chat .pick-sub,
+.w2d .w2d-panel .pick-sub { font-size: 12px; }
+.w2d #view-home .scroll .pick-tag,
+.w2d .sheet-panel .pick-tag,
+.w2d .chat .pick-tag,
+.w2d .w2d-panel .pick-tag { font-size: 12px; }
+.w2d #view-home .scroll .pick-info,
+.w2d .sheet-panel .pick-info,
+.w2d .chat .pick-info,
+.w2d .w2d-panel .pick-info { background: rgba(255,250,238,0.85); }
+.w2d #view-home .scroll .area-card,
+.w2d .sheet-panel .area-card,
+.w2d .chat .area-card,
+.w2d .w2d-panel .area-card { background: rgba(255,250,238,0.82); }
+.w2d #view-home .scroll .area-tag,
+.w2d .sheet-panel .area-tag,
+.w2d .chat .area-tag,
+.w2d .w2d-panel .area-tag { font-size: 12px; }
+.w2d #view-home .scroll .note.warn,
+.w2d .sheet-panel .note.warn,
+.w2d .chat .note.warn,
+.w2d .w2d-panel .note.warn { color: #784e11; }
+.w2d #view-home .scroll .battle-card,
+.w2d .sheet-panel .battle-card,
+.w2d .chat .battle-card,
+.w2d .w2d-panel .battle-card { background: rgba(255,250,238,0.85); }
+.w2d #view-home .scroll .loot,
+.w2d .sheet-panel .loot,
+.w2d .chat .loot,
+.w2d .w2d-panel .loot { background: rgba(255,250,238,0.45); }
+.w2d #view-home .scroll .school-kind,
+.w2d .sheet-panel .school-kind,
+.w2d .chat .school-kind,
+.w2d .w2d-panel .school-kind { font-size: 12px; }
+.w2d #view-home .scroll .power-li .v .pill,
+.w2d .sheet-panel .power-li .v .pill,
+.w2d .chat .power-li .v .pill,
+.w2d .w2d-panel .power-li .v .pill { font-size: 12px; }
+.w2d #view-home .scroll .cover-line.warn,
+.w2d .sheet-panel .cover-line.warn,
+.w2d .chat .cover-line.warn,
+.w2d .w2d-panel .cover-line.warn,
+.w2d #view-home .scroll .pick-info-l.warn,
+.w2d .sheet-panel .pick-info-l.warn,
+.w2d .chat .pick-info-l.warn,
+.w2d .w2d-panel .pick-info-l.warn { color: #784e11; }
+.w2d #view-home .scroll .region-event.on,
+.w2d .sheet-panel .region-event.on,
+.w2d .chat .region-event.on,
+.w2d .w2d-panel .region-event.on { color: #784e11; }
+.w2d #view-home .scroll .region-price,
+.w2d .sheet-panel .region-price,
+.w2d .chat .region-price,
+.w2d .w2d-panel .region-price { font-size: 12px; }
+.w2d #view-home .scroll .prof-offer .pick-info-h,
+.w2d .sheet-panel .prof-offer .pick-info-h,
+.w2d .chat .prof-offer .pick-info-h,
+.w2d .w2d-panel .prof-offer .pick-info-h { color: #784e11; }
+.w2d #view-home .scroll .wmap-tile,
+.w2d .sheet-panel .wmap-tile,
+.w2d .chat .wmap-tile,
+.w2d .w2d-panel .wmap-tile { background: radial-gradient(120px 80px at 25% 20%, var(--lvc, rgba(169,155,140,.18)), transparent 72%), rgba(255,250,238,0.85); }
+.w2d #view-home .scroll .wmap-stage,
+.w2d .sheet-panel .wmap-stage,
+.w2d .chat .wmap-stage,
+.w2d .w2d-panel .wmap-stage { font-size: 12px; }
+.w2d #view-home .scroll .wmap-ev.on,
+.w2d .sheet-panel .wmap-ev.on,
+.w2d .chat .wmap-ev.on,
+.w2d .w2d-panel .wmap-ev.on { color: #784e11; }
+.w2d #view-home .scroll .wmap-sub,
+.w2d .sheet-panel .wmap-sub,
+.w2d .chat .wmap-sub,
+.w2d .w2d-panel .wmap-sub { font-size: 12px; }
+.w2d #view-home .scroll .tw-parts,
+.w2d .sheet-panel .tw-parts,
+.w2d .chat .tw-parts,
+.w2d .w2d-panel .tw-parts { font-size: 12px; }
+.w2d #view-home .scroll .vis-cap,
+.w2d .sheet-panel .vis-cap,
+.w2d .chat .vis-cap,
+.w2d .w2d-panel .vis-cap { text-shadow: none; }
+.w2d #view-home .scroll .vis-face,
+.w2d .sheet-panel .vis-face,
+.w2d .chat .vis-face,
+.w2d .w2d-panel .vis-face { background-color: rgba(255,250,238,0.8); }
+.w2d #view-home .scroll .vis-npc,
+.w2d .sheet-panel .vis-npc,
+.w2d .chat .vis-npc,
+.w2d .w2d-panel .vis-npc { background: radial-gradient(120px 140px at 16% 70%, rgba(167,40,58,.28), transparent 70%), rgba(255,250,238,0.85); }
+.w2d #view-home .scroll .vis-evo-path,
+.w2d .sheet-panel .vis-evo-path,
+.w2d .chat .vis-evo-path,
+.w2d .w2d-panel .vis-evo-path { background: rgba(255,250,238,0.7); }
+.w2d #view-home .scroll .vis-evo-fig figcaption,
+.w2d .sheet-panel .vis-evo-fig figcaption,
+.w2d .chat .vis-evo-fig figcaption,
+.w2d .w2d-panel .vis-evo-fig figcaption { font-size: 12px; }
+.w2d #view-home .scroll .vis-map-card,
+.w2d .sheet-panel .vis-map-card,
+.w2d .chat .vis-map-card,
+.w2d .w2d-panel .vis-map-card { background: rgba(255,250,238,0.85); }
+.w2d #view-home .scroll .vis-mark-pill,
+.w2d .sheet-panel .vis-mark-pill,
+.w2d .chat .vis-mark-pill,
+.w2d .w2d-panel .vis-mark-pill { font-size: 12px; }
+.w2d #view-home .scroll .alb-cover,
+.w2d .sheet-panel .alb-cover,
+.w2d .chat .alb-cover,
+.w2d .w2d-panel .alb-cover { background: radial-gradient(160px 70px at 50% 0, rgba(214,178,94,.18), transparent 75%), rgba(255,250,238,0.85); }
+.w2d #view-home .scroll .rank-li.top1 .rank-place,
+.w2d .sheet-panel .rank-li.top1 .rank-place,
+.w2d .chat .rank-li.top1 .rank-place,
+.w2d .w2d-panel .rank-li.top1 .rank-place { color: #614c28; }
+.w2d #view-home .scroll .rank-li.top2 .rank-place,
+.w2d .sheet-panel .rank-li.top2 .rank-place,
+.w2d .chat .rank-li.top2 .rank-place,
+.w2d .w2d-panel .rank-li.top2 .rank-place { color: #564534; }
+.w2d #view-home .scroll .rank-li.top3 .rank-place,
+.w2d .sheet-panel .rank-li.top3 .rank-place,
+.w2d .chat .rank-li.top3 .rank-place,
+.w2d .w2d-panel .rank-li.top3 .rank-place { color: #5d452d; }
+.w2d #view-home .scroll .deco .btn:not(.pri):not(.link),
+.w2d .sheet-panel .deco .btn:not(.pri):not(.link),
+.w2d .chat .deco .btn:not(.pri):not(.link),
+.w2d .w2d-panel .deco .btn:not(.pri):not(.link) { background: linear-gradient(rgba(255,250,238,0.45), rgba(255,250,238,0.45)), var(--d-ui) var(--dk-brush_ink-p) / var(--dk-brush_ink-s) no-repeat; }
+.w2d #view-home .scroll .deco .bar-title:not(:empty),
+.w2d .sheet-panel .deco .bar-title:not(:empty),
+.w2d .chat .deco .bar-title:not(:empty),
+.w2d .w2d-panel .deco .bar-title:not(:empty) { color: #784111; text-shadow: none; }
+.w2d #view-home .scroll .pill.tier-pill.tier-4,
+.w2d .sheet-panel .pill.tier-pill.tier-4,
+.w2d .chat .pill.tier-pill.tier-4,
+.w2d .w2d-panel .pill.tier-pill.tier-4,
+.w2d #view-home .scroll .pill.tier-pill.tier-5,
+.w2d .sheet-panel .pill.tier-pill.tier-5,
+.w2d .chat .pill.tier-pill.tier-5,
+.w2d .w2d-panel .pill.tier-pill.tier-5 { text-shadow: none; }
+.w2d #view-home .scroll .chap-when,
+.w2d .sheet-panel .chap-when,
+.w2d .chat .chap-when,
+.w2d .w2d-panel .chap-when { font-size: 12px; }
+.w2d #view-home .scroll .rb-gold,
+.w2d .sheet-panel .rb-gold,
+.w2d .chat .rb-gold,
+.w2d .w2d-panel .rb-gold { color: #6a5420; }
+.w2d #view-home .scroll .rb-silver,
+.w2d .sheet-panel .rb-silver,
+.w2d .chat .rb-silver,
+.w2d .w2d-panel .rb-silver { color: #344256; }
+.w2d #view-home .scroll .rb-bronze,
+.w2d .sheet-panel .rb-bronze,
+.w2d .chat .rb-bronze,
+.w2d .w2d-panel .rb-bronze { color: #634627; }
+.w2d #view-home .scroll .grp.cardg,
+.w2d .sheet-panel .grp.cardg,
+.w2d .chat .grp.cardg,
+.w2d .w2d-panel .grp.cardg { background: linear-gradient(rgba(230,207,159,.55), rgba(230,207,159,.55)) left 3px top 3px / 9px 1px no-repeat,
+    linear-gradient(rgba(230,207,159,.55), rgba(230,207,159,.55)) left 3px top 3px / 1px 9px no-repeat,
+    linear-gradient(rgba(230,207,159,.55), rgba(230,207,159,.55)) right 3px bottom 3px / 9px 1px no-repeat,
+    linear-gradient(rgba(230,207,159,.55), rgba(230,207,159,.55)) right 3px bottom 3px / 1px 9px no-repeat,
+    linear-gradient(rgba(255,250,238,0.46), rgba(255,250,238,0.45)); }
+.w2d #view-home .scroll .deco .grp.cardg,
+.w2d .sheet-panel .deco .grp.cardg,
+.w2d .chat .deco .grp.cardg,
+.w2d .w2d-panel .deco .grp.cardg { background: linear-gradient(rgba(255,250,238,0.46), rgba(255,250,238,0.45)); }

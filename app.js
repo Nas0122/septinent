@@ -299,6 +299,7 @@
   function render() {
     var view = W.decideView(state);
     showOnly(view);
+    if (window.SeptinentW2D && window.SeptinentW2D.on()) window.SeptinentW2D.view(view); // 横画面の2D（w2d.js）
     if (window.SeptinentFeel) window.SeptinentFeel.view(view); // 12-24 アプリらしく（案3）：始まりの画面
     ebChapTrack(); // 12-24 案B：人生の区切り
     fxEdgeRender(view === 'home' ? state.open : null); // 12-24 案D：状態のふち
@@ -490,7 +491,7 @@
       plate.appendChild(el('p', 'cover-meta', cur.strength));
     } else {
       plate.appendChild(el('p', 'cover-name', '大陸を選ぶ'));
-      plate.appendChild(el('p', 'cover-line', '下のカードを横にすべらせて選べます。'));
+      plate.appendChild(el('p', 'cover-line', window.SeptinentW2D && window.SeptinentW2D.on() ? '右のカードから選べます。' : '下のカードを横にすべらせて選べます。'));
     }
     hero.appendChild(plate);
     box.appendChild(hero);
@@ -859,7 +860,7 @@
     visRaf(step);
   }
   function visBurst(text) {
-    var stage = document.querySelector('#view-home .stage');
+    var stage = window.SeptinentW2D && window.SeptinentW2D.on() ? $('w2d') : document.querySelector('#view-home .stage');
     if (!stage || visRM) return;
     var b = el('div', 'vis-burst');
     b.setAttribute('aria-hidden', 'true');
@@ -1289,7 +1290,7 @@
   // 上の演出の場所に章の札を出す（ホームの画面のときだけ）。押すとすぐ閉じる
   function ebChapShow() {
     if (eb.cur || !eb.queue.length) return;
-    var home = $('view-home'), stage = home ? home.querySelector('.stage') : null;
+    var home = $('view-home'), stage = window.SeptinentW2D && window.SeptinentW2D.on() ? $('w2d') : home ? home.querySelector('.stage') : null; // 人生の区切りの札は、2Dでは街の上に出す
     if (!stage || home.hidden) return;
     var c = eb.queue.shift(), x = $('chap-card');
     if (!x) {
@@ -1409,7 +1410,8 @@
     renderTabs();
     renderScroll();
     visAfterApp(); // 12-24 見た目の強化
-    if (window.SeptinentFeel) { // 12-24 アプリらしく（案3）：絵の札・一枚の舞台のホーム・幕（feel.js）
+    if (window.SeptinentW2D && window.SeptinentW2D.on()) window.SeptinentW2D.after(w2dCtx()); // 横画面の2D：街・場所・窓
+    else if (window.SeptinentFeel) { // 12-24 アプリらしく（案3）：絵の札・一枚の舞台のホーム・幕（feel.js）
       var fch = state.open.character, fsp = W.portraitSprite(E, fch), fev = V && V.evoArt ? V.evoArt(state.open, E) : null;
       window.SeptinentFeel.after({ ui: state.ui, cont: W.continentArt(fch.continent), sprite: fsp ? { bg: artVar(fsp.src), col: fsp.col, row: fsp.row, big: 'art/figs/' + fch.race + '_' + (fsp.row ? 'f' : 'm') + '_' + ['young', 'adult', 'old'][fsp.col] + '.webp' } : null, keys: fev && fev.now ? fev.now : [], art: visArt,
         domains: W.hasDomains(state.open) ? { alert: (state.open.domains.wars || []).length > 0, go: function () { go('domains'); } } : null }); // 領地はホームに行がないので、行き先を直接わたす
@@ -1420,6 +1422,58 @@
       var items = W.pendingItems(state.open, Date.now());
       if (items.length && items[0].uid === 'coming_of_age') openPendingSheet(items[0]);
     }
+  }
+  /* ---- 横画面の2D（w2d.js）へのつなぎ。命令の中身と決まりは今の画面と同じものを使う ---- */
+  function w2dCtx() {
+    var o = state.open, ch = o.character, sp = W.portraitSprite(E, ch), cur = function () { return W.uiCurrent(state.ui); }, ok = function (t) { return { done: function () { toast(t); } }; };
+    var goTab = function (tab, page, arg) { state.ui = W.uiGoTab(state.ui, tab); go(page, arg); };
+    return {
+      cont: W.continentArt(ch.continent), towerName: o.status && o.status.tower ? o.status.tower.towerName : null,
+      heroBig: sp ? 'art/figs/' + ch.race + '_' + (sp.row ? 'f' : 'm') + '_' + ['young', 'adult', 'old'][sp.col] + '.webp' : null,
+      heroWalk: sp ? ch.race + '_' + (sp.row ? 'f' : 'm') : null, // 歩く絵の名前
+      heroArt: function () { // 進化・希少種族の絵（あるときだけ）
+        var ev = V && V.evoArt ? V.evoArt(o, E) : null; if (!ev || !ev.keys || !ev.keys.length) return null;
+        if (!vis.man) { visManifest(function () { render(); }); return null; }
+        var a = V.artPick(vis.man, ev.keys); return a && a.file ? { file: a.file, x: a.item.x, y: a.item.y, w: a.item.w, h: a.item.h } : null;
+      },
+      roots: function () { return ['home', 'act', 'battle', 'fam', 'more'].map(function (t) { var b = el('div'); ROOT_RENDER[t](b); return b; }); },
+      pageBox: function (p, path) { var b = el('div'), keep = state.c.pathTab; if (path) state.c.pathTab = path; PAGE_RENDER[p](b, null); state.c.pathTab = keep; return b; }, // path＝どの志の一覧で作るか
+      paths: function () { return ch.path ? W.pathTabs(E, ch.path).map(function (x) { return x.id; }) : []; },
+      // 12-24 自由：仕掛けることの一覧を読む・仕掛ける（ほかの操作は止めない。決まりと言葉は縦の画面と同じ）
+      free: o.dealsWaiting !== undefined, mood: W.dealMoodText, dealSub: W.dealSubText,
+      deals: function (target, ok, ng) { enqueue(async function () { try { var r = await api('deal_list', target); applyResponse(r); ok(r.result || {}); } catch (e) { ng(freeErr(e)); } }); },
+      deal: function (x, target, done) {
+        var run = function (extra) { freeDo('deal_do', Object.assign({ verb: x.id }, target, extra || {}), W.dealResultText).then(function (r) { if (r) done(); }); };
+        if (x.id === 'rumor') return openSheet({ title: 'どんなうわさを流しますか', text: W.dealSubText(x), options: [{ label: '自分の良いうわさ', run: function () { run({ rumor: 'self' }); } }, { label: '町を安心させるうわさ', run: function () { run({ rumor: 'calm' }); } }, { label: '騒ぎを起こすうわさ', run: function () { run({ rumor: 'trouble' }); } }] });
+        confirmSheet(x.name, W.dealConfirmText(x), x.name, function () { run(); });
+      },
+      bandAsk: o.band && o.band.isLeader ? function (n) { freeDo('band_invite', { npc: n.slot }, function (r) { return r.joined + 'が団に入りました'; }); } : null,
+      canDirect: function (p) { return !s3OffPage(p) && (p !== 'tower' || !!W.towerView(o.status)); },
+      page: function () { var c = cur(); return c ? c.page : null; }, depth: function () { return state.ui.stack.length; },
+      goTab: goTab, tab: function (t) { state.ui = W.uiGoTab(state.ui, t); render(); }, home: function () { state.ui = W.uiGoTab(state.ui, 'home'); render(); },
+      swap: function (p) { state.ui = W.uiGoTab(state.ui, 'battle'); go(p); }, render: render,
+      acting: function () { return state.acting; }, chatOpen: function () { return chat.open; }, toast: toast, confirm: confirmSheet, fmt: W.fmtInt,
+      money: function () { return state.open.character.money || 0; }, region: function () { return W.regionView(E, state.open); }, season: function () { return W.seasonText(state.open); },
+      domains: W.hasDomains(o) ? { alert: (o.domains.wars || []).length > 0, go: function () { goTab('battle', 'domains'); } } : null,
+      npcs: function () { return state.c.npcsFor === state.open.character.continent ? state.c.npcs : null; },
+      quietNpcs: function () { // 街に立つ人。ほかの操作は止めない
+        var cont = ch.continent;
+        enqueue(async function () { try { var r = await api('npc_list', { continent: cont }); applyResponse(r); state.c.npcs = (r.result && r.result.npcs) || []; state.c.npcsFor = cont; render(); } catch (e) { /* 人が出ないだけ */ } });
+      },
+      gear: function () { return W.gearView(state.open, E); }, loadShop: loadShop,
+      shop: function () { var c = state.c; return c.shop && c.shopFor === state.open.character.continent ? [].concat.apply([], ['weapon', 'armor', 'accessory', 'catalyst'].map(function (s) { return W.shopView(c.shop, s, E).items; })) : null; },
+      equip: function (x) { act('equip', { uid: x.uid }, ok('「' + x.name + '」を着けました')); },
+      unequip: function (x) { act('unequip', { slot: x.slot }, ok('「' + x.name + '」を外しました')); },
+      sell: function (x) { // 品質6から上は確かめる（★仮）
+        var run = function () { act('sell_item', { uid: x.uid }, { done: function (r) { toast('「' + x.name + '」を銀貨' + W.fmtInt(r.result && typeof r.result.value === 'number' ? r.result.value : x.sellValue) + 'で売りました'); } }); };
+        if ((x.quality || 0) >= 6) confirmSheet('「' + x.name + '」を売る', '銀貨' + W.fmtInt(x.sellValue) + 'で店に売ります。取り消せません。', '売る', run); else run();
+      },
+      sellRaw: function (uid) { state.acting = true; render(); return enqueue(async function () { try { var r = await api('sell_item', { uid: uid }); applyResponse(r); return r.result || {}; } catch (e) { toast(errText(e), 'error'); return null; } finally { state.acting = false; render(); } }); },
+      buy: function (x, equip) { // 持っている銀貨の1割を超える買い物は確かめる（★仮）
+        if (x.price > (state.open.character.money || 0) * 0.1) { buySheet(x, equip); return; }
+        act('buy_equipment', equip ? { offerId: x.offerId, equip: true } : { offerId: x.offerId }, ok('「' + x.name + '」を買いました' + (equip ? '（着けました）' : '')));
+      }
+    };
   }
   // 立ち絵（種族ごとにまとめた絵の1コマ）を box に背景として出す。scale は箱の幅に対するコマの幅（顔を大きく見せるとき>1）
   function setPortrait(box, sp, scale, shiftY) {
@@ -1639,6 +1693,7 @@
     else if (fn) fn(sc, cur ? cur.arg : null);
     sc.scrollTop = keep;
     visAfterScroll(sc); // 12-24 見た目の強化
+    if (window.SeptinentW2D && window.SeptinentW2D.on()) window.SeptinentW2D.scroll(); // 横画面の2D：窓の中
   }
 
   /* ---------- 12-24 ホームの「次の一手」（サーバーの next_steps。選ぶ計算は src/advice.js） ----------
@@ -2435,6 +2490,7 @@
     } });
     if (window.SeptinentFeel) row(g, { ic: rowcIc('more.resultWindow', rc), label: '音を鳴らす', sub: '押したとき・画面が変わるとき。iPhoneが消音のときは鳴りません', // 12-24 アプリらしく（案3）
       value: window.SeptinentFeel.soundOn() ? '鳴らす' : '鳴らさない', onClick: function () { window.SeptinentFeel.setSound(!window.SeptinentFeel.soundOn()); render(); } });
+    if (window.SeptinentW2D && !window.SeptinentW2D.on()) row(g, { label: '画面の形', value: '横の2Dにする', onClick: function () { window.SeptinentW2D.set(true); } });
     row(g, { label: 'ログアウト', danger: true, chevron: false, onClick: logout });
   }
   // ブロックした人の一覧と解除（工程10：block_list と unblock の display）
