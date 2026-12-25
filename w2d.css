@@ -146,7 +146,7 @@ html:has(.w2d), body:has(.w2d) { overflow: hidden; background: #140d0c; }
 .w2d-nar :is(#create-body, #next-body) .pick-row { gap: 4px; } .w2d-nar :is(#create-body, #next-body) .pick-name { font-size: 11px; } .w2d-nar :is(#create-body, #next-body) .cover-name { font-size: 19px; }
 .w2d :is(#create-body, #next-body) .pick-tag { white-space: nowrap; } .w2d #next-body > .flow-back ~ .note { margin-right: 74px; }
 /* ログイン：左に題名、右に入力 */
-.w2d #view-login { padding: 52px var(--sr) 12px var(--sl); } .w2d #view-login > .hero { position: absolute; left: var(--sl); top: 110px; width: calc(var(--fl) + 30px); margin: 0; padding: 0; box-sizing: border-box; text-align: center; } .w2d #view-login > .hero .brand { margin: 0; font-size: 34px; }
+.w2d #view-login { padding: 52px var(--sr) 12px var(--sl); } .w2d #view-login > .hero { position: absolute; left: var(--sl); top: 110px; width: calc(var(--fl) + 30px); margin: 0; padding: 0; box-sizing: border-box; text-align: center; } .w2d #view-login > .hero .brand { margin: 0; font-size: 32px; letter-spacing: .1em; white-space: nowrap; }
 .w2d #view-login > :not(.hero) { margin-left: calc(var(--fl) + 60px); margin-right: 0; } .w2d #view-login .stack { gap: 6px; padding-top: 4px; padding-bottom: 0; }
 .w2d #view-login:has(#form-password:not([hidden])) #form-magic { display: none; } .w2d #view-login { background: linear-gradient(rgba(18,14,12,.5), rgba(18,14,12,.62)), var(--art-bg_title_jpg) center 60% / cover no-repeat; }
 /* 人生の区切りの札と、階級が上がったときの花びらは街の上に出す */
